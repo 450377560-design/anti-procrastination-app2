@@ -1,3 +1,4 @@
+import 'skin.dart';
 import 'utils/color_hash.dart';
 import 'models/project.dart';
 
@@ -14,6 +15,7 @@ import 'sheets.dart';
 import 'models/task.dart';
 import 'db/dao_focus.dart';
 import 'db/app_db.dart';
+import 'db/backups.dart';
 
 class FocusPage extends StatefulWidget {
   const FocusPage({
@@ -39,7 +41,7 @@ class FocusPageState extends State<FocusPage> with WidgetsBindingObserver {
   bool _starting = false;
   final _scroll = ScrollController();
 
-  Future<void> selectTask(Task task) async {
+  Future<void> selectTask(Task task, {bool quick = false}) async {
     if (_data == null || _busy) {
       _message('正在读取计时，请稍后再选计划');
       return;
@@ -54,9 +56,17 @@ class FocusPageState extends State<FocusPage> with WidgetsBindingObserver {
       _project = projectName(task.project);
     });
     if (_scroll.hasClients) _scroll.jumpTo(0);
-    final mins = task.expectedMinutes ?? 25;
+    final mins = quick ? 5 : task.expectedMinutes ?? 25;
     await _configure(mins.clamp(5, 180), _data!.lock);
+    if (quick && mounted && _data?.minutes == 5 && _data!.idle) await _start();
     if (mins < 5 || mins > 180) _message('单轮专注支持 5–180 分钟，已调整本轮时长');
+  }
+
+  Future<void> _again([int? minutes]) async {
+    final duration = minutes ?? await chooseMinutes(context, 25);
+    if (!mounted || duration == null || _busy) return;
+    await _configure(duration, _data!.lock);
+    if (mounted && _data?.minutes == duration && _data!.idle) await _start();
   }
 
   Future<void> _start() async {
@@ -179,6 +189,15 @@ class FocusPageState extends State<FocusPage> with WidgetsBindingObserver {
     });
   }
 
+  void afterRestore() {
+    _syncedToken = null;
+    _title = '';
+    _project = '';
+    _taskId = null;
+    _congratulate = false;
+    _refresh();
+  }
+
   Future<void> _refresh() async {
     if (_busy) {
       _refreshPending = true;
@@ -225,6 +244,7 @@ class FocusPageState extends State<FocusPage> with WidgetsBindingObserver {
       if (!mounted) return;
       widget.onChanged(!next.idle, changed);
       if (method == 'state') {
+        Backups.automatic();
         final route = await FocusBridge.channel.invokeMethod<String>(
           'destination',
         );
@@ -334,7 +354,7 @@ class FocusPageState extends State<FocusPage> with WidgetsBindingObserver {
     final minutes = today.fold(0, (sum, r) => sum + r.seconds) ~/ 60;
     final seconds = _seconds;
     final accent = _project.isEmpty
-        ? teal
+        ? context.teal
         : ProjectTheme.color(context, _project);
     return Scaffold(
       body: SafeArea(
@@ -348,14 +368,14 @@ class FocusPageState extends State<FocusPage> with WidgetsBindingObserver {
               children: [
                 Row(
                   children: [
-                    const Expanded(
+                    Expanded(
                       child: Text(
                         '专注',
                         style: TextStyle(
                           fontSize: 27,
                           fontWeight: FontWeight.w700,
                           letterSpacing: 1,
-                          color: ink,
+                          color: context.ink,
                         ),
                       ),
                     ),
@@ -416,6 +436,38 @@ class FocusPageState extends State<FocusPage> with WidgetsBindingObserver {
                 ),
                 const SizedBox(height: 20),
                 if (data.idle) ...[
+                  if (_congratulate && data.minutes == 5)
+                    Card(
+                      child: Padding(
+                        padding: const EdgeInsets.all(12),
+                        child: Column(
+                          children: [
+                            const Text(
+                              '已经开始了，还想再做一会儿吗？',
+                              style: TextStyle(fontWeight: FontWeight.bold),
+                            ),
+                            Wrap(
+                              alignment: WrapAlignment.center,
+                              children: [
+                                TextButton(
+                                  onPressed: () => _again(25),
+                                  child: const Text('继续 25 分钟'),
+                                ),
+                                TextButton(
+                                  onPressed: () => _again(),
+                                  child: const Text('自定义继续'),
+                                ),
+                                TextButton(
+                                  onPressed: () =>
+                                      setState(() => _congratulate = false),
+                                  child: const Text('暂时结束'),
+                                ),
+                              ],
+                            ),
+                          ],
+                        ),
+                      ),
+                    ),
                   if (_congratulate && _taskId != null)
                     TextButton.icon(
                       onPressed: _busy ? null : _completeTask,
@@ -502,7 +554,7 @@ class FocusPageState extends State<FocusPage> with WidgetsBindingObserver {
                   child: Text(
                     '今日已专注 $minutes 分钟  ·  完成 ${today.where((r) => r.completed).length} 轮',
                     textAlign: TextAlign.center,
-                    style: const TextStyle(fontSize: 13, color: muted),
+                    style: TextStyle(fontSize: 13, color: context.muted),
                   ),
                 ),
               ],

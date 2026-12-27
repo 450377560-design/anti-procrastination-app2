@@ -29,7 +29,16 @@ class TemplateDao {
     map['date'] = date;
     map['done'] = 0;
     map['actual_pomos'] = 0;
-    map.remove('note');
+    for (final key in ['note', 'star', 'rank_day', 'initial_day', 'delays']) {
+      map.remove(key);
+    }
+    if (map['steps'] != null) {
+      final steps = jsonDecode(map['steps']) as List;
+      for (final step in steps) {
+        step['done'] = false;
+      }
+      map['steps'] = jsonEncode(steps);
+    }
     return Task.fromMap(map);
   }
 

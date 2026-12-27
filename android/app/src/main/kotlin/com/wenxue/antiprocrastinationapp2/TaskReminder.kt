@@ -41,6 +41,10 @@ class TaskReminder : BroadcastReceiver() {
             return allowed(c)
         }
 
+        fun clear(c: Context) {
+            for (key in storage(c).all.keys) update(c, key.toInt(), null, "")
+        }
+
         fun restore(c: Context) {
             for ((key, value) in storage(c).all) {
                 val data = JSONObject(value as String)

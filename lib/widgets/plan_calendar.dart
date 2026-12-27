@@ -1,7 +1,8 @@
+import '../skin.dart';
+
 import 'package:material_ui/material_ui.dart';
 
 import '../db/dao_task.dart';
-import '../focus_widgets.dart';
 import '../pages/plan_editor.dart';
 
 const _amber = Color(0xffa45112);
@@ -39,6 +40,7 @@ class PlanCalendar extends StatefulWidget {
 }
 
 class _PlanCalendarState extends State<PlanCalendar> {
+  bool heat = false;
   late DateTime month;
   late Future<DayCounts> counts;
   @override
@@ -127,10 +129,19 @@ class _PlanCalendarState extends State<PlanCalendar> {
                 child: const Text('读取失败，点击重试'),
               );
             final data = snap.requireData;
-            int total = 0, done = 0;
-            for (final d in data.values) {
-              total += d['total']!;
+            int done = 0, past = 0, today = 0, future = 0;
+            for (final e in data.entries) {
+              final d = e.value;
               done += d['done']!;
+              final left = d['total']! - d['done']!;
+              final cmp = e.key.compareTo(dayKey(now));
+              if (cmp < 0) {
+                past += left;
+              } else if (cmp == 0) {
+                today += left;
+              } else {
+                future += left;
+              }
             }
             return Column(
               children: [
@@ -141,7 +152,7 @@ class _PlanCalendarState extends State<PlanCalendar> {
                     horizontal: 10,
                   ),
                   decoration: BoxDecoration(
-                    color: paper,
+                    color: context.paper,
                     borderRadius: BorderRadius.circular(14),
                   ),
                   child: Wrap(
@@ -150,11 +161,27 @@ class _PlanCalendarState extends State<PlanCalendar> {
                     runSpacing: 8,
                     children: [
                       _metric(true, '已完成 $done'),
-                      _metric(false, '未完成 ${total - done}'),
+                      _metric(false, '逾期 $past', period: -1),
+                      _metric(false, '今日待办 $today'),
+                      _metric(false, '未来 $future', period: 1),
                     ],
                   ),
                 ),
-                const SizedBox(height: 12),
+                Row(
+                  children: [
+                    Expanded(
+                      child: Text(
+                        heat ? '深浅表示完成率，未来显示数量' : '点日期查看当天计划',
+                        style: TextStyle(color: context.muted, fontSize: 13),
+                      ),
+                    ),
+                    TextButton.icon(
+                      onPressed: () => setState(() => heat = !heat),
+                      icon: const Icon(Icons.grid_view_rounded, size: 16),
+                      label: Text(heat ? '看数量' : '完成率热图'),
+                    ),
+                  ],
+                ),
                 Row(
                   children: [
                     for (final w in '一二三四五六日'.split(''))
@@ -162,7 +189,10 @@ class _PlanCalendarState extends State<PlanCalendar> {
                         child: Center(
                           child: Text(
                             w,
-                            style: const TextStyle(color: muted, fontSize: 13),
+                            style: TextStyle(
+                              color: context.muted,
+                              fontSize: 13,
+                            ),
                           ),
                         ),
                       ),
@@ -188,11 +218,6 @@ class _PlanCalendarState extends State<PlanCalendar> {
                         ),
                     ],
                   ),
-                const SizedBox(height: 8),
-                const Text(
-                  '点日期查看当天计划',
-                  style: TextStyle(color: muted, fontSize: 13),
-                ),
               ],
             );
           },
@@ -206,6 +231,8 @@ class _PlanCalendarState extends State<PlanCalendar> {
     final done = data[key]?['done'] ?? 0;
     final left = (data[key]?['total'] ?? 0) - done;
     final hasData = left + done > 0;
+    final period = key.compareTo(dayKey(now)).sign;
+    final ratio = hasData ? done / (done + left) : 0.0;
     final selected = DateUtils.isSameDay(day, widget.initialDate);
     final today = DateUtils.isSameDay(day, now);
     return Semantics(
@@ -221,16 +248,18 @@ class _PlanCalendarState extends State<PlanCalendar> {
         child: Container(
           margin: const EdgeInsets.symmetric(horizontal: 1, vertical: 2),
           padding: const EdgeInsets.symmetric(horizontal: 1, vertical: 5),
-          height: MediaQuery.textScalerOf(context).scale(15) > 20 ? 84 : 60,
+          height: MediaQuery.textScalerOf(context).scale(15) > 20 ? 90 : 68,
           decoration: BoxDecoration(
-            color: selected
-                ? tint
+            color: heat && hasData && period <= 0
+                ? Color.lerp(context.card, context.teal, .08 + .34 * ratio)
+                : selected
+                ? context.tint
                 : hasData
-                ? Colors.white
+                ? context.card
                 : Colors.transparent,
             borderRadius: BorderRadius.circular(12),
             border: selected || today
-                ? Border.all(color: teal, width: today ? 1.6 : 1)
+                ? Border.all(color: context.teal, width: today ? 1.6 : 1)
                 : null,
           ),
           child: Column(
@@ -242,7 +271,7 @@ class _PlanCalendarState extends State<PlanCalendar> {
                   child: Text(
                     '${day.day}',
                     style: TextStyle(
-                      color: today ? teal : ink,
+                      color: today ? context.teal : context.ink,
                       fontWeight: hasData || today
                           ? FontWeight.bold
                           : FontWeight.normal,
@@ -251,13 +280,29 @@ class _PlanCalendarState extends State<PlanCalendar> {
                   ),
                 ),
               ),
-              if (hasData)
+              if (heat && hasData && period <= 0)
+                Expanded(
+                  flex: 7,
+                  child: Center(
+                    child: FittedBox(
+                      fit: BoxFit.scaleDown,
+                      child: Text(
+                        '${(ratio * 100).round()}%',
+                        style: TextStyle(
+                          fontWeight: FontWeight.bold,
+                          color: context.ink,
+                        ),
+                      ),
+                    ),
+                  ),
+                )
+              else if (hasData)
                 Expanded(
                   flex: 7,
                   child: LayoutBuilder(
                     builder: (c, size) {
                       final stack =
-                          size.maxWidth < 39 ||
+                          size.maxWidth < 46 ||
                           done > 9 ||
                           left > 9 ||
                           MediaQuery.textScalerOf(c).scale(12) > 15;
@@ -270,7 +315,12 @@ class _PlanCalendarState extends State<PlanCalendar> {
                             children: [
                               _metric(true, '$done', small: true),
                               SizedBox(width: stack ? 0 : 5),
-                              _metric(false, '$left', small: true),
+                              _metric(
+                                false,
+                                '$left',
+                                small: true,
+                                period: period,
+                              ),
                             ],
                           ),
                         ),
@@ -287,14 +337,34 @@ class _PlanCalendarState extends State<PlanCalendar> {
     );
   }
 
-  Widget _metric(bool completed, String text, {bool small = false}) {
-    final color = completed ? teal : _amber;
+  Widget _metric(
+    bool completed,
+    String text, {
+    bool small = false,
+    int period = 0,
+  }) {
+    final color = readable(
+      completed
+          ? const Color(0xff107353)
+          : period < 0
+          ? const Color(0xffbc3936)
+          : period > 0
+          ? const Color(0xff2365ac)
+          : _amber,
+      context.card,
+    );
     return Row(
       mainAxisSize: MainAxisSize.min,
       children: [
         Icon(
-          completed ? Icons.check_rounded : Icons.schedule_rounded,
-          size: small ? 11 : 17,
+          completed
+              ? Icons.check_rounded
+              : period < 0
+              ? Icons.error_outline
+              : period > 0
+              ? Icons.event_outlined
+              : Icons.schedule_rounded,
+          size: small ? 12 : 17,
           color: color,
         ),
         SizedBox(width: small ? 1 : 4),
@@ -302,7 +372,7 @@ class _PlanCalendarState extends State<PlanCalendar> {
           text,
           style: TextStyle(
             color: color,
-            fontSize: small ? 12 : 14,
+            fontSize: 14,
             height: 1.1,
             fontWeight: FontWeight.w600,
           ),

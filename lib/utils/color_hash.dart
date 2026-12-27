@@ -1,3 +1,5 @@
+import '../skin.dart';
+
 import 'package:material_ui/material_ui.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -33,7 +35,7 @@ class ProjectColors extends ChangeNotifier {
   String _key(String project) => 'projectColor.${projectKey(project)}';
   Future<void> load() async {
     _prefs = await SharedPreferences.getInstance();
-    notifyListeners();
+    if (hasListeners) notifyListeners();
   }
 
   Color of(String project) {
@@ -48,7 +50,7 @@ class ProjectColors extends ChangeNotifier {
     } else {
       await prefs.setString(_key(project), name);
     }
-    notifyListeners();
+    if (hasListeners) notifyListeners();
   }
 }
 
@@ -60,6 +62,10 @@ class ProjectTheme extends InheritedNotifier<ProjectColors> {
   }) : super(notifier: colors);
   static ProjectColors read(BuildContext context) =>
       context.dependOnInheritedWidgetOfExactType<ProjectTheme>()!.notifier!;
-  static Color color(BuildContext context, String name) =>
-      read(context).of(name);
+  static Color color(BuildContext context, String name) => context.night
+      ? readable(
+          Color.lerp(read(context).of(name), Colors.white, .48)!,
+          context.card,
+        )
+      : read(context).of(name);
 }

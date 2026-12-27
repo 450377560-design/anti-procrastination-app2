@@ -13,6 +13,7 @@ import io.flutter.plugin.common.MethodCall
 import io.flutter.plugin.common.MethodChannel
 
 class MainActivity : FlutterActivity() {
+    private val filesBridge by lazy { PlanFiles(this) }
     private val session by lazy { FocusSession(this) }
     private var permissionResult: MethodChannel.Result? = null
     private var channel: MethodChannel? = null
@@ -28,6 +29,8 @@ class MainActivity : FlutterActivity() {
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "plan_files")
+            .setMethodCallHandler(filesBridge::call)
         channel = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "focus_service")
         channel?.setMethodCallHandler(::command)
         getSharedPreferences("antipro", MODE_PRIVATE).registerOnSharedPreferenceChangeListener(listener)
@@ -88,6 +91,11 @@ class MainActivity : FlutterActivity() {
         } catch (e: RuntimeException) {
             result.error("command", "未能执行操作，请检查应用权限后重试", null)
         }
+    }
+
+    @Deprecated("Uses the Android document picker")
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        if (!filesBridge.handle(requestCode, resultCode, data)) super.onActivityResult(requestCode, resultCode, data)
     }
 
     override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {

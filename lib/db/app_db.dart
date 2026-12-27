@@ -9,7 +9,7 @@ class AppDb {
     try {
       return await openDatabase(
         '${await getDatabasesPath()}/anti_procrastination_app2.db',
-        version: 4,
+        version: 5,
         onCreate: (d, _) => migrate(d),
         onUpgrade: (d, _, _) => migrate(d),
       );
@@ -79,6 +79,11 @@ class AppDb {
     }
 
     await extend('tasks', {
+      'initial_day': 'TEXT',
+      'delays': 'INTEGER NOT NULL DEFAULT 0',
+      'star': 'INTEGER NOT NULL DEFAULT 0',
+      'rank_day': 'INTEGER',
+      'steps': "TEXT NOT NULL DEFAULT '[]'",
       'estimate_pomos': 'INTEGER',
       'actual_pomos': 'INTEGER DEFAULT 0',
       'note': 'TEXT',
@@ -91,6 +96,19 @@ class AppDb {
       'priority': 'INTEGER DEFAULT 2',
       'done': 'INTEGER DEFAULT 0',
     });
+    await d.execute(
+      'UPDATE tasks SET initial_day=date WHERE initial_day IS NULL',
+    );
+    await d.execute("""CREATE TABLE IF NOT EXISTS projects(
+      key TEXT PRIMARY KEY,name TEXT NOT NULL,goal TEXT NOT NULL DEFAULT '',
+      deadline TEXT,archived INTEGER NOT NULL DEFAULT 0,position INTEGER)""");
+    // All date edits (including a whole-day move) use the same rule. A star belongs to one day.
+    await d.execute(
+      """CREATE TRIGGER IF NOT EXISTS track_move AFTER UPDATE OF date ON tasks
+      WHEN NEW.date<>OLD.date BEGIN
+        UPDATE tasks SET delays=OLD.delays+(NEW.date>OLD.date),rank_day=NULL,star=0 WHERE id=OLD.id;
+      END""",
+    );
     await extend('focus_sessions', {
       'token': 'TEXT',
       'actual_seconds': 'INTEGER',

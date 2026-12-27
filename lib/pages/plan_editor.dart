@@ -1,3 +1,5 @@
+import '../skin.dart';
+
 import 'package:material_ui/material_ui.dart';
 
 import '../models/task.dart';
@@ -6,7 +8,6 @@ import '../widgets/project_picker.dart';
 import '../utils/color_hash.dart';
 import '../db/dao_template.dart';
 import '../focus_bridge.dart';
-import '../focus_widgets.dart';
 
 String dayKey(DateTime day) => day.toIso8601String().split('T').first;
 String dateLabel(DateTime day) {
@@ -53,6 +54,16 @@ class PlanEditor extends StatefulWidget {
 }
 
 class _PlanEditorState extends State<PlanEditor> {
+  final stepText = TextEditingController();
+  late List<Map<String, dynamic>> steps;
+  void addStep() {
+    if (stepText.text.trim().isEmpty) return;
+    setState(() {
+      steps.add({'title': stepText.text.trim(), 'done': false});
+      stepText.clear();
+    });
+  }
+
   final title = TextEditingController(),
       desc = TextEditingController(),
       duration = TextEditingController(),
@@ -73,6 +84,8 @@ class _PlanEditorState extends State<PlanEditor> {
   }
 
   void fill(Task t) {
+    stepText.clear();
+    steps = [for (final e in t.steps) Map<String, dynamic>.from(e)];
     title.text = t.title;
     priority = t.priority.clamp(1, 3);
     start = t.startTime;
@@ -87,7 +100,15 @@ class _PlanEditorState extends State<PlanEditor> {
 
   @override
   void dispose() {
-    for (final c in [title, desc, duration, project, labels, rounds]) {
+    for (final c in [
+      stepText,
+      title,
+      desc,
+      duration,
+      project,
+      labels,
+      rounds,
+    ]) {
       c.dispose();
     }
     super.dispose();
@@ -136,7 +157,9 @@ class _PlanEditorState extends State<PlanEditor> {
       setState(() => error = problem);
       return;
     }
+    addStep();
     final task = Task(
+      steps: steps,
       id: widget.task?.id,
       title: title.text.trim(),
       description: desc.text.trim(),
@@ -298,11 +321,11 @@ class _PlanEditorState extends State<PlanEditor> {
                   ],
                 ),
                 if (start != null)
-                  const Padding(
+                  Padding(
                     padding: EdgeInsets.fromLTRB(12, 0, 12, 14),
                     child: Text(
                       '未来的开始时间会安排系统提醒',
-                      style: TextStyle(color: muted),
+                      style: TextStyle(color: context.muted),
                     ),
                   ),
               ],
@@ -348,6 +371,36 @@ class _PlanEditorState extends State<PlanEditor> {
             controller: rounds,
             keyboardType: TextInputType.number,
             decoration: const InputDecoration(labelText: '预计专注轮数（可选）'),
+          ),
+          const SizedBox(height: 14),
+          Text(
+            '子任务 · ${steps.where((s) => s['done'] == true).length}/${steps.length}',
+            style: const TextStyle(fontWeight: FontWeight.bold),
+          ),
+          for (final step in steps)
+            CheckboxListTile(
+              contentPadding: EdgeInsets.zero,
+              value: step['done'],
+              title: Text(step['title']),
+              onChanged: (v) => setState(() => step['done'] = v),
+              secondary: IconButton(
+                tooltip: '移除子任务',
+                onPressed: () => setState(() => steps.remove(step)),
+                icon: const Icon(Icons.remove_circle_outline),
+              ),
+            ),
+          TextField(
+            controller: stepText,
+            key: const Key('step'),
+            onSubmitted: (_) => addStep(),
+            decoration: InputDecoration(
+              hintText: '下一步具体做什么？',
+              suffixIcon: IconButton(
+                tooltip: '添加子任务',
+                icon: const Icon(Icons.add),
+                onPressed: addStep,
+              ),
+            ),
           ),
           SwitchListTile(
             title: const Text('同时保存为常用模板'),

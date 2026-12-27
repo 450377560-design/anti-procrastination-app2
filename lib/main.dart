@@ -6,7 +6,9 @@ import 'models/task.dart';
 
 import 'package:material_ui/material_ui.dart';
 
-import 'focus_widgets.dart';
+import 'skin.dart';
+import 'pages/projects.dart';
+import 'pages/preferences.dart';
 
 void main() => runApp(const MyApp());
 
@@ -17,78 +19,34 @@ class MyApp extends StatefulWidget {
 }
 
 class _MyAppState extends State<MyApp> {
+  final _styles = Wardrobe()..load();
   final _colors = ProjectColors()..load();
   @override
   void dispose() {
     _colors.dispose();
+    _styles.dispose();
     super.dispose();
   }
 
   @override
   Widget build(BuildContext context) {
-    return MaterialApp(
-      debugShowCheckedModeBanner: false,
-      title: '计划与专注',
-      locale: const Locale('zh', 'CN'),
-      supportedLocales: const [Locale('zh', 'CN')],
-      localizationsDelegates: GlobalMaterialLocalizations.delegates,
-      theme: ThemeData(
-        useMaterial3: true,
-        scaffoldBackgroundColor: paper,
-        appBarTheme: const AppBarThemeData(
-          backgroundColor: paper,
-          scrolledUnderElevation: 0,
-          titleTextStyle: TextStyle(
-            fontFamily: 'Roboto',
-            fontWeight: FontWeight.bold,
-            fontSize: 24,
-            color: ink,
-          ),
+    return ListenableBuilder(
+      listenable: _styles,
+      builder: (_, child) => MaterialApp(
+        debugShowCheckedModeBanner: false,
+        title: '计划与专注',
+        locale: const Locale('zh', 'CN'),
+        supportedLocales: const [Locale('zh', 'CN')],
+        localizationsDelegates: GlobalMaterialLocalizations.delegates,
+        theme: _styles.current.theme(false),
+        darkTheme: _styles.current.theme(true),
+        themeMode: _styles.mode,
+        builder: (_, child) => StyleScope(
+          styles: _styles,
+          child: ProjectTheme(colors: _colors, child: child!),
         ),
-        cardTheme: CardThemeData(
-          elevation: 0,
-          color: Colors.white,
-          margin: EdgeInsets.zero,
-          shape: RoundedRectangleBorder(
-            borderRadius: BorderRadius.circular(18),
-          ),
-        ),
-        inputDecorationTheme: InputDecorationThemeData(
-          filled: true,
-          fillColor: Colors.white,
-          border: OutlineInputBorder(
-            borderRadius: BorderRadius.circular(14),
-            borderSide: BorderSide.none,
-          ),
-        ),
-        navigationBarTheme: const NavigationBarThemeData(
-          backgroundColor: Colors.white,
-          indicatorColor: tint,
-          height: 70,
-        ),
-        colorScheme: ColorScheme.fromSeed(seedColor: teal).copyWith(
-          primary: teal,
-          surface: paper,
-          onSurface: ink,
-          onSurfaceVariant: muted,
-        ),
-        filledButtonTheme: FilledButtonThemeData(
-          style: FilledButton.styleFrom(
-            minimumSize: const Size(64, 56),
-            textStyle: const TextStyle(
-              fontFamily: 'Roboto',
-              fontSize: 17,
-              fontWeight: FontWeight.w600,
-            ),
-            shape: RoundedRectangleBorder(
-              borderRadius: BorderRadius.circular(18),
-            ),
-          ),
-        ),
-        bottomSheetTheme: const BottomSheetThemeData(backgroundColor: paper),
+        home: const HomePage(),
       ),
-      builder: (_, child) => ProjectTheme(colors: _colors, child: child!),
-      home: const HomePage(),
     );
   }
 }
@@ -123,9 +81,9 @@ class _HomePageState extends State<HomePage> {
     }
   }
 
-  void _select(Task task) {
+  void _select(Task task, {bool quick = false}) {
     _open(1);
-    _focus.currentState?.selectTask(task);
+    _focus.currentState?.selectTask(task, quick: quick);
   }
 
   @override
@@ -138,7 +96,11 @@ class _HomePageState extends State<HomePage> {
             child: IndexedStack(
               index: _page,
               children: [
-                TasksPage(key: _plans, onFocus: _select),
+                TasksPage(
+                  key: _plans,
+                  onFocus: _select,
+                  onQuick: (t) => _select(t, quick: true),
+                ),
                 FocusPage(
                   key: _focus,
                   onNavigate: _navigate,
@@ -159,6 +121,24 @@ class _HomePageState extends State<HomePage> {
                   )
                 else
                   const SizedBox.shrink(),
+                if (_page == 3)
+                  ProjectsPage(onDay: (d) => _navigate(d.toIso8601String()))
+                else
+                  const SizedBox.shrink(),
+                if (_page == 4)
+                  PreferencesPage(
+                    active: _active,
+                    onRestore: () {
+                      setState(() {
+                        _page = 0;
+                        _revision++;
+                      });
+                      _plans.currentState?.restored();
+                      _focus.currentState?.afterRestore();
+                    },
+                  )
+                else
+                  const SizedBox.shrink(),
               ],
             ),
           ),
@@ -175,7 +155,7 @@ class _HomePageState extends State<HomePage> {
           NavigationDestination(
             icon: Badge(
               isLabelVisible: _active,
-              backgroundColor: teal,
+              backgroundColor: context.teal,
               child: const Icon(Icons.timer_outlined),
             ),
             label: _active ? '计时中' : '专注',
@@ -183,6 +163,14 @@ class _HomePageState extends State<HomePage> {
           const NavigationDestination(
             icon: Icon(Icons.insights_rounded),
             label: '统计',
+          ),
+          const NavigationDestination(
+            icon: Icon(Icons.folder_copy_outlined),
+            label: '项目库',
+          ),
+          const NavigationDestination(
+            icon: Icon(Icons.tune_rounded),
+            label: '设置',
           ),
         ],
       ),

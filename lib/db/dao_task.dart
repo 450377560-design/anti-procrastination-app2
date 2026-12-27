@@ -13,6 +13,10 @@ class TaskDao {
     await db.update(
       'tasks',
       t.toMap()
+        ..remove('initial_day')
+        ..remove('rank_day')
+        ..remove('star')
+        ..remove('delays')
         ..remove('actual_pomos')
         ..remove('note')
         ..remove('done'),
@@ -31,6 +35,14 @@ class TaskDao {
     for (final row in rows) {
       final name = projectName(row['project'] as String?);
       if (name.isNotEmpty) names.putIfAbsent(projectKey(name), () => name);
+    }
+    for (final p in await db.query('projects')) {
+      final key = p['key'] as String;
+      if (p['archived'] == 1) {
+        names.remove(key);
+      } else {
+        names[key] = p['name'] as String;
+      }
     }
     return names.values.toList();
   }
@@ -53,7 +65,7 @@ class TaskDao {
     final db = await AppDb.db;
     return db.rawQuery(
       '''
-      SELECT project,COUNT(*) AS total, SUM(CASE WHEN done=1 THEN 1 ELSE 0 END) AS done
+      SELECT project,COUNT(*) AS total,SUM(COALESCE(expected_minutes,0)) AS planned,SUM(delays) AS delays, SUM(CASE WHEN done=1 THEN 1 ELSE 0 END) AS done
       FROM tasks WHERE date BETWEEN ? AND ? GROUP BY project
     ''',
       [start, end],
@@ -103,6 +115,9 @@ class TaskDao {
     String orderBy = 'done, priority, start_time IS NULL, start_time, id';
     if (sort == 'time')
       orderBy = 'done, start_time IS NULL, start_time, priority, id';
+    if (sort == 'manual')
+      orderBy =
+          'done, rank_day IS NULL, rank_day, start_time IS NULL,start_time,id';
     final rows = await db.query(
       'tasks',
       where: 'date=?',
@@ -110,6 +125,41 @@ class TaskDao {
       orderBy: orderBy,
     );
     return rows.map(Task.fromMap).toList();
+  }
+
+  static Future<bool> markStar(Task task) async {
+    final db = await AppDb.db;
+    return await db.rawUpdate(
+          """
+      UPDATE tasks SET star=1-star WHERE id=? AND date=? AND
+      (star=1 OR (SELECT COUNT(*) FROM tasks WHERE date=? AND star=1)<3)
+    """,
+          [task.id, task.date, task.date],
+        ) ==
+        1;
+  }
+
+  static Future<void> reorder(List<Task> ordered) async {
+    final db = await AppDb.db;
+    final batch = db.batch();
+    for (int i = 0; i < ordered.length; i++) {
+      batch.update(
+        'tasks',
+        {'rank_day': i},
+        where: 'id=? AND date=?',
+        whereArgs: [ordered[i].id, ordered[i].date],
+      );
+    }
+    await batch.commit(noResult: true);
+  }
+
+  static Future<void> moveOne(Task t, String date) async {
+    await (await AppDb.db).update(
+      'tasks',
+      {'date': date},
+      where: 'id=?',
+      whereArgs: [t.id],
+    );
   }
 
   static Future<int> moveUnfinishedToTomorrow(String date) async {

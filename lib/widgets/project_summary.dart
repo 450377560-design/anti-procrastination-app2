@@ -1,6 +1,7 @@
+import '../skin.dart';
+
 import 'package:material_ui/material_ui.dart';
 
-import '../focus_widgets.dart';
 import '../models/project.dart';
 import '../utils/color_hash.dart';
 
@@ -22,9 +23,15 @@ class ProjectSummary extends StatelessWidget {
               style: TextStyle(fontWeight: FontWeight.bold, fontSize: 18),
             ),
             const SizedBox(height: 4),
-            const Text(
-              '计划完成数 / 总数 · 实际专注用时',
-              style: TextStyle(color: muted, fontSize: 13),
+            Text(
+              '计划完成数 / 总数 · 实际专注占比',
+              style: TextStyle(color: context.muted, fontSize: 13),
+            ),
+            Padding(
+              padding: const EdgeInsets.only(top: 10),
+              child: Text(
+                '预计 ${items.fold<int>(0, (a, p) => a + p.planned)} 分 · 实际 ${total ~/ 60} 分 · 延期 ${items.fold<int>(0, (a, p) => a + p.delays)} 次',
+              ),
             ),
             if (total > 0)
               Padding(
@@ -58,14 +65,26 @@ class ProjectSummary extends StatelessWidget {
                     ),
                     const SizedBox(width: 8),
                     Expanded(
-                      child: Text(
-                        p.name.isEmpty ? '未分组' : p.name,
-                        style: const TextStyle(fontWeight: FontWeight.w600),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            p.name.isEmpty ? '未分组' : p.name,
+                            style: const TextStyle(fontWeight: FontWeight.w600),
+                          ),
+                          Text(
+                            '预计 ${p.planned} 分 · ${total > 0 ? (p.seconds / total * 100).round() : 0}%',
+                            style: TextStyle(
+                              color: context.muted,
+                              fontSize: 12,
+                            ),
+                          ),
+                        ],
                       ),
                     ),
                     Text(
                       '${p.completed}/${p.total}',
-                      style: const TextStyle(color: muted),
+                      style: TextStyle(color: context.muted),
                     ),
                     const SizedBox(width: 16),
                     Text(

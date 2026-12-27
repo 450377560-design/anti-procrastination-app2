@@ -1,10 +1,10 @@
+import 'skin.dart';
 import 'utils/color_hash.dart';
 
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter/services.dart';
 
 import 'focus_bridge.dart';
-import 'focus_widgets.dart';
 
 Future<int?> chooseMinutes(BuildContext context, int initial) {
   return showDialog<int>(
@@ -94,16 +94,19 @@ Future<String?> chooseReason(BuildContext context) {
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
-              const Text(
+              Text(
                 '提前结束本轮？',
                 style: TextStyle(
                   fontSize: 22,
                   fontWeight: FontWeight.w600,
-                  color: ink,
+                  color: context.ink,
                 ),
               ),
               const SizedBox(height: 8),
-              const Text('已专注的时间会保留。可选一个中断原因：', style: TextStyle(color: muted)),
+              Text(
+                '已专注的时间会保留。可选一个中断原因：',
+                style: TextStyle(color: context.muted),
+              ),
               const SizedBox(height: 16),
               Wrap(
                 spacing: 8,
@@ -171,13 +174,13 @@ Future<void> showRecords(BuildContext context, List<FocusRecord> records) {
               padding: const EdgeInsets.symmetric(horizontal: 20),
               child: Row(
                 children: [
-                  const Expanded(
+                  Expanded(
                     child: Text(
                       '专注记录',
                       style: TextStyle(
                         fontSize: 22,
                         fontWeight: FontWeight.bold,
-                        color: ink,
+                        color: context.ink,
                       ),
                     ),
                   ),
@@ -190,12 +193,12 @@ Future<void> showRecords(BuildContext context, List<FocusRecord> records) {
               ),
             ),
             if (records.isEmpty)
-              const Padding(
+              Padding(
                 padding: EdgeInsets.all(36),
                 child: Text(
                   '完成第一轮专注后，在这里回顾你的时间。',
                   textAlign: TextAlign.center,
-                  style: TextStyle(color: muted),
+                  style: TextStyle(color: context.muted),
                 ),
               )
             else
@@ -212,7 +215,7 @@ Future<void> showRecords(BuildContext context, List<FocusRecord> records) {
                             ? Icons.check_circle_rounded
                             : Icons.timelapse_rounded,
                         color: r.project.isEmpty
-                            ? teal
+                            ? context.teal
                             : ProjectTheme.color(context, r.project),
                       ),
                       title: Text(
@@ -227,17 +230,17 @@ Future<void> showRecords(BuildContext context, List<FocusRecord> records) {
                       ),
                       trailing: Text(
                         clockText(r.seconds),
-                        style: const TextStyle(fontSize: 18, color: ink),
+                        style: TextStyle(fontSize: 18, color: context.ink),
                       ),
                     );
                   },
                 ),
               ),
-            const Padding(
+            Padding(
               padding: EdgeInsets.all(16),
               child: Text(
                 '显示最近 100 轮 · 仅存于本机',
-                style: TextStyle(color: muted, fontSize: 13),
+                style: TextStyle(color: context.muted, fontSize: 13),
               ),
             ),
           ],

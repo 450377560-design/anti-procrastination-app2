@@ -19,3 +19,7 @@ build/
 .flutter-plugins-dependencies
 *.iml
 .idea/
+*.p12
+*.pfx
+*.clixml
+*.apk

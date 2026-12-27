@@ -38,6 +38,15 @@
                 android:value="User-started focus countdown, with live remaining time and stop action in the notification" />
         </service>
 
+        <receiver android:name=".PlanWidget" android:label="今日计划" android:exported="false">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+                <action android:name="android.intent.action.DATE_CHANGED" />
+                <action android:name="android.intent.action.TIMEZONE_CHANGED" />
+            </intent-filter>
+            <meta-data android:name="android.appwidget.provider" android:resource="@xml/plan_widget" />
+        </receiver>
+
         <receiver android:name=".TaskReminder" android:exported="false" />
         <receiver android:name=".FocusDeadlineReceiver" android:exported="false" />
 

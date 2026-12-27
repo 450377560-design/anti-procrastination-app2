@@ -1,4 +1,8 @@
+import '../skin.dart';
+
 import 'dart:io';
+
+import 'package:flutter/services.dart';
 
 import 'package:material_ui/material_ui.dart';
 import 'package:intl/intl.dart';
@@ -7,8 +11,8 @@ import 'package:share_plus/share_plus.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import '../db/dao_task.dart';
+import '../db/backups.dart';
 import '../db/dao_template.dart';
-import '../focus_widgets.dart';
 import '../models/task.dart';
 import '../models/project.dart';
 import '../utils/color_hash.dart';
@@ -19,8 +23,8 @@ import 'task_note_page.dart';
 import 'plan_editor.dart';
 
 class TasksPage extends StatefulWidget {
-  const TasksPage({super.key, required this.onFocus});
-  final ValueChanged<Task> onFocus;
+  const TasksPage({super.key, required this.onFocus, required this.onQuick});
+  final ValueChanged<Task> onFocus, onQuick;
   @override
   State<TasksPage> createState() => TasksPageState();
 }
@@ -30,7 +34,13 @@ class TasksPageState extends State<TasksPage> with WidgetsBindingObserver {
   DateTime _lastToday = DateUtils.dateOnly(DateTime.now());
   String get _date => dayKey(_day);
   String _sort = 'project';
-  static const views = {'project': '项目', 'time': '时间', 'priority': '优先级'};
+  static const views = {
+    'project': '项目',
+    'time': '时间',
+    'priority': '优先级',
+    'manual': '手动',
+  };
+  final _expandedDone = <String>{};
   final _collapsed = <String>{};
   final _selected = <int>{};
   final _scroll = ScrollController();
@@ -58,12 +68,13 @@ class TasksPageState extends State<TasksPage> with WidgetsBindingObserver {
     final day = DateUtils.dateOnly(DateTime.now());
     if (day != _lastToday && _day == _lastToday) selectDate(day);
     _lastToday = day;
+    refresh();
   }
 
   Future<void> _seed() async {
     final prefs = await SharedPreferences.getInstance();
     final mode = prefs.getString('plan.view');
-    if (mode != null && views.containsKey(mode)) _sort = mode;
+    _sort = mode != null && views.containsKey(mode) ? mode : 'project';
     if (prefs.getBool('templatesSeeded') != true) {
       await TemplateDao.seedDefaults(_date);
       await prefs.setBool('templatesSeeded', true);
@@ -72,10 +83,10 @@ class TasksPageState extends State<TasksPage> with WidgetsBindingObserver {
 
   Future<List<Task>> _load() async {
     await _ready;
-    return TaskDao.listByDate(
-      _date,
-      sort: _sort == 'priority' ? 'priority' : 'time',
-    );
+    if (Platform.isAndroid) {
+      Backups.channel.invokeMethod<void>('widgets').catchError((_) {});
+    }
+    return TaskDao.listByDate(_date, sort: _sort == 'project' ? 'time' : _sort);
   }
 
   void refresh() {
@@ -85,9 +96,15 @@ class TasksPageState extends State<TasksPage> with WidgetsBindingObserver {
       });
   }
 
+  void restored() {
+    _ready = _seed();
+    selectDate(DateTime.now());
+  }
+
   void selectDate(DateTime date) {
     if (date.year < 2000 || date.year > 2100) return;
     _selected.clear();
+    _expandedDone.clear();
     _collapsed.clear();
     _day = DateUtils.dateOnly(date);
     if (_scroll.hasClients) _scroll.jumpTo(0);
@@ -216,6 +233,36 @@ class TasksPageState extends State<TasksPage> with WidgetsBindingObserver {
 
   Future<void> _setDone(List<Task> list, bool done) => _write(() async {
     await TaskDao.setDoneMany(list.map((e) => e.id!).toList(), done);
+    if (done && mounted) {
+      HapticFeedback.lightImpact();
+      if (mounted && !MediaQuery.disableAnimationsOf(context)) {
+        ScaffoldMessenger.of(context)
+          ..hideCurrentSnackBar()
+          ..showSnackBar(
+            SnackBar(
+              duration: const Duration(milliseconds: 1000),
+              content: Row(
+                children: [
+                  TweenAnimationBuilder<double>(
+                    tween: Tween(begin: 0, end: 1),
+                    duration: const Duration(milliseconds: 380),
+                    curve: Curves.easeOutBack,
+                    builder: (c, v, child) =>
+                        Transform.scale(scale: v, child: child),
+                    child: Icon(
+                      Icons.check_circle,
+                      color: context.palette.onInverseSurface,
+                    ),
+                  ),
+                  const SizedBox(width: 10),
+                  Text('完成了 ${list.length} 项计划'),
+                ],
+              ),
+            ),
+          );
+      }
+    }
+
     for (final t in list) {
       t.done = done;
     }
@@ -452,35 +499,12 @@ class TasksPageState extends State<TasksPage> with WidgetsBindingObserver {
                     Container(
                       clipBehavior: Clip.antiAlias,
                       decoration: BoxDecoration(
-                        color: tint,
+                        color: context.tint,
                         borderRadius: BorderRadius.circular(22),
                       ),
                       child: Stack(
                         children: [
-                          const Positioned.fill(
-                            child: Image(
-                              image: AssetImage('assets/lake.png'),
-                              fit: BoxFit.cover,
-                              alignment: Alignment(0, .55),
-                              excludeFromSemantics: true,
-                            ),
-                          ),
-                          Positioned.fill(
-                            child: DecoratedBox(
-                              decoration: BoxDecoration(
-                                gradient: LinearGradient(
-                                  colors: [
-                                    const Color(0xffe2f3ec),
-                                    const Color(0xffe2f3ec)
-                                        .withValues(alpha: .93),
-                                    const Color(0xffe2f3ec)
-                                        .withValues(alpha: .08),
-                                  ],
-                                  stops: const [0, .47, 1],
-                                ),
-                              ),
-                            ),
-                          ),
+                          const Positioned.fill(child: SkinBanner()),
                           Padding(
                             padding: const EdgeInsets.fromLTRB(16, 6, 10, 12),
                             child: Column(
@@ -541,7 +565,7 @@ class TasksPageState extends State<TasksPage> with WidgetsBindingObserver {
                                         : count / list.length,
                                     minHeight: 6,
                                     borderRadius: BorderRadius.circular(5),
-                                    backgroundColor: Colors.white,
+                                    backgroundColor: context.card,
                                   ),
                                 ),
                                 const SizedBox(height: 7),
@@ -553,9 +577,9 @@ class TasksPageState extends State<TasksPage> with WidgetsBindingObserver {
                                       : remaining == 0
                                       ? '尚未设置预计用时'
                                       : '待办预计 $remaining 分钟',
-                                  style: const TextStyle(
+                                  style: TextStyle(
                                     fontSize: 13,
-                                    color: ink,
+                                    color: context.ink,
                                   ),
                                 ),
                               ],
@@ -569,10 +593,10 @@ class TasksPageState extends State<TasksPage> with WidgetsBindingObserver {
                         padding: const EdgeInsets.symmetric(vertical: 36),
                         child: Column(
                           children: [
-                            const Icon(
+                            Icon(
                               Icons.playlist_add_check_circle_outlined,
                               size: 44,
-                              color: teal,
+                              color: context.teal,
                             ),
                             const SizedBox(height: 12),
                             const Text(
@@ -583,10 +607,10 @@ class TasksPageState extends State<TasksPage> with WidgetsBindingObserver {
                               ),
                             ),
                             const SizedBox(height: 8),
-                            const Text(
+                            Text(
                               '点「新建计划」写下任务，也可以套用模板。',
                               textAlign: TextAlign.center,
-                              style: TextStyle(color: muted),
+                              style: TextStyle(color: context.muted),
                             ),
                             TextButton.icon(
                               onPressed: () => _edit(),
@@ -599,11 +623,16 @@ class TasksPageState extends State<TasksPage> with WidgetsBindingObserver {
                         ),
                       ),
                     if (list.isNotEmpty) ...[
+                      if (!multi)
+                        Padding(
+                          padding: const EdgeInsets.only(top: 10),
+                          child: _priorities(list),
+                        ),
                       Container(
                         margin: const EdgeInsets.symmetric(vertical: 12),
                         padding: const EdgeInsets.all(3),
                         decoration: BoxDecoration(
-                          color: const Color(0xffe6eeec),
+                          color: context.tint,
                           borderRadius: BorderRadius.circular(15),
                         ),
                         child: Row(
@@ -616,7 +645,7 @@ class TasksPageState extends State<TasksPage> with WidgetsBindingObserver {
                                   child: Material(
                                     borderRadius: BorderRadius.circular(12),
                                     color: view.key == _sort
-                                        ? Colors.white
+                                        ? context.card
                                         : Colors.transparent,
                                     child: InkWell(
                                       borderRadius: BorderRadius.circular(12),
@@ -632,8 +661,8 @@ class TasksPageState extends State<TasksPage> with WidgetsBindingObserver {
                                             fontSize: 14,
                                             fontWeight: FontWeight.bold,
                                             color: view.key == _sort
-                                                ? teal
-                                                : muted,
+                                                ? context.teal
+                                                : context.muted,
                                           ),
                                         ),
                                       ),
@@ -648,34 +677,203 @@ class TasksPageState extends State<TasksPage> with WidgetsBindingObserver {
                         for (final group in ProjectGroup.collect(list))
                           _section(group, multi)
                       else
-                        for (final task in list)
-                          Padding(
-                            padding: const EdgeInsets.only(bottom: 10),
-                            child: Material(
-                              color: Colors.white,
-                              borderRadius: BorderRadius.circular(16),
-                              clipBehavior: Clip.antiAlias,
-                              child: _tile(
-                                task,
-                                multi,
-                                ProjectTheme.color(
-                                  context,
-                                  projectName(task.project),
-                                ),
-                              ),
-                            ),
-                          ),
+                        Card(
+                          clipBehavior: Clip.antiAlias,
+                          child: _rows(list, multi),
+                        ),
+                      const SizedBox(height: 10),
                       if (!multi)
-                        const Text(
-                          '点按编辑，长按多选或移动到其他项目',
+                        Text(
+                          _sort == 'manual' ? '长按右侧手柄拖动排序' : '右滑完成，左滑顺延，长按多选',
                           textAlign: TextAlign.center,
-                          style: TextStyle(fontSize: 13, color: muted),
+                          style: TextStyle(fontSize: 13, color: context.muted),
                         ),
                     ],
                   ],
                 ),
         );
       },
+    );
+  }
+
+  Future<void> _star(Task t) async {
+    if (!await TaskDao.markStar(t)) {
+      _message('每天最多选三件要事，请先取消一项。');
+      return;
+    }
+    refresh();
+  }
+
+  Future<void> _postpone(Task t) async {
+    final date = dayKey(DateTime(_day.year, _day.month, _day.day + 1));
+    if (date.compareTo('2100-12-31') > 0) return;
+    await _write(() async {
+      await TaskDao.moveOne(t, date);
+      t.date = date;
+      _message('已顺延至 $date');
+      return [t];
+    });
+  }
+
+  Widget _priorities(List<Task> list) {
+    final top = list.where((t) => t.star);
+    return Card(
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(12, 6, 12, 6),
+        child: Column(
+          children: [
+            Row(
+              children: [
+                Icon(Icons.star_rounded, color: context.teal),
+                const SizedBox(width: 6),
+                Expanded(
+                  child: Text(
+                    '${DateUtils.isSameDay(_day, DateTime.now()) ? '今日' : '当日'}三件事  ·  ${top.length}/3',
+                    style: const TextStyle(fontWeight: FontWeight.bold),
+                  ),
+                ),
+                IconButton(
+                  tooltip: '选择三件事',
+                  icon: const Icon(Icons.edit_outlined, size: 19),
+                  onPressed: () => _chooseTop(list),
+                ),
+              ],
+            ),
+            for (final t in top)
+              ListTile(
+                dense: true,
+                contentPadding: EdgeInsets.zero,
+                leading: Icon(
+                  t.done ? Icons.check_circle : Icons.circle_outlined,
+                  color: ProjectTheme.color(context, projectName(t.project)),
+                ),
+                title: Text(
+                  t.title,
+                  style: TextStyle(
+                    decoration: t.done ? TextDecoration.lineThrough : null,
+                  ),
+                ),
+                trailing: t.done
+                    ? null
+                    : TextButton(
+                        onPressed: () => widget.onQuick(t),
+                        child: const Text('先做 5 分钟'),
+                      ),
+                onTap: () => _edit(t),
+              ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Future<void> _chooseTop(List<Task> list) async {
+    await showModalBottomSheet<void>(
+      context: context,
+      useSafeArea: true,
+      showDragHandle: true,
+      builder: (c) => StatefulBuilder(
+        builder: (c, update) {
+          final n = list.where((t) => t.star).length;
+          return SafeArea(
+            child: ListView(
+              shrinkWrap: true,
+              padding: const EdgeInsets.symmetric(horizontal: 16),
+              children: [
+                Text('最重要的三件事 · $n/3', style: Theme.of(c).textTheme.titleLarge),
+                for (final t in list)
+                  CheckboxListTile(
+                    title: Text(t.title),
+                    subtitle: Text(
+                      projectName(t.project).isEmpty
+                          ? '未分组'
+                          : projectName(t.project),
+                    ),
+                    value: t.star,
+                    onChanged: (!t.star && n >= 3)
+                        ? null
+                        : (v) async {
+                            if (await TaskDao.markStar(t) && c.mounted)
+                              update(() => t.star = v!);
+                          },
+                  ),
+                FilledButton(
+                  onPressed: () => Navigator.pop(c),
+                  child: const Text('完成选择'),
+                ),
+              ],
+            ),
+          );
+        },
+      ),
+    );
+    refresh();
+  }
+
+  Widget _rows(List<Task> items, bool multi, {Color? accent}) {
+    final todo = items.where((t) => !t.done).toList();
+    final done = items.where((t) => t.done).toList();
+    final tag = accent == null
+        ? 'all'
+        : 'group:${projectKey(items.first.project)}';
+    final opened = multi || _expandedDone.contains(tag);
+    Widget row(Task t) => Material(
+      key: ValueKey(t.id),
+      color: context.card,
+      child: _tile(
+        t,
+        multi,
+        accent ?? ProjectTheme.color(context, projectName(t.project)),
+      ),
+    );
+    return Column(
+      children: [
+        if (_sort == 'manual' && !multi)
+          ReorderableListView.builder(
+            shrinkWrap: true,
+            physics: const NeverScrollableScrollPhysics(),
+            buildDefaultDragHandles: false,
+            itemCount: todo.length,
+            itemBuilder: (c, i) => Row(
+              key: ValueKey('drag-${todo[i].id}'),
+              children: [
+                Expanded(child: row(todo[i])),
+                ReorderableDelayedDragStartListener(
+                  index: i,
+                  child: const Padding(
+                    padding: EdgeInsets.all(10),
+                    child: Icon(Icons.drag_handle),
+                  ),
+                ),
+              ],
+            ),
+            onReorderItem: (a, b) async {
+              todo.insert(b, todo.removeAt(a));
+              await TaskDao.reorder(todo);
+              refresh();
+            },
+          )
+        else
+          for (final t in todo) ...[
+            if (t != todo.first) const Divider(height: 1, indent: 42),
+            row(t),
+          ],
+        if (done.isNotEmpty && !multi)
+          ListTile(
+            dense: true,
+            title: Text('已完成 · ${done.length}'),
+            trailing: Icon(opened ? Icons.expand_less : Icons.expand_more),
+            onTap: () => setState(() {
+              if (opened) {
+                _expandedDone.remove(tag);
+              } else {
+                _expandedDone.add(tag);
+              }
+            }),
+          ),
+        if (opened)
+          for (final t in done) row(t),
+      ],
     );
   }
 
@@ -689,7 +887,7 @@ class TasksPageState extends State<TasksPage> with WidgetsBindingObserver {
       key: ValueKey('group-${group.key}'),
       padding: const EdgeInsets.only(bottom: 14),
       child: Material(
-        color: Colors.white,
+        color: context.card,
         clipBehavior: Clip.antiAlias,
         shape: RoundedRectangleBorder(
           borderRadius: BorderRadius.circular(18),
@@ -774,12 +972,7 @@ class TasksPageState extends State<TasksPage> with WidgetsBindingObserver {
                 ],
               ),
             ),
-            if (!folded)
-              for (final t in group.tasks) ...[
-                if (t != group.tasks.first)
-                  const Divider(height: 1, indent: 46, endIndent: 14),
-                _tile(t, multi, accent),
-              ],
+            if (!folded) _rows(group.tasks, multi, accent: accent),
           ],
         ),
       ),
@@ -788,6 +981,10 @@ class TasksPageState extends State<TasksPage> with WidgetsBindingObserver {
 
   Widget _tile(Task t, bool multi, Color accent) {
     final info = [
+      if (t.star) '要事',
+      if (t.steps.isNotEmpty) '子任务 ${t.finishedSteps}/${t.steps.length}',
+      if (t.delays > 0)
+        '原定 ${t.original} · 延期 ${t.delays} 次 · 比原定晚 ${t.shiftedDays.clamp(0, 999999)} 天',
       if (t.startTime != null)
         [t.startTime, t.endTime].whereType<String>().join('–'),
       if (t.expectedMinutes != null) '${t.expectedMinutes} 分钟',
@@ -796,7 +993,7 @@ class TasksPageState extends State<TasksPage> with WidgetsBindingObserver {
       if (t.actualPomos > 0 || t.estimatePomos != null)
         '${t.actualPomos}${t.estimatePomos == null ? "" : "/${t.estimatePomos}"} 轮',
     ];
-    return Ink(
+    final content = Ink(
       key: ValueKey('task-${t.id}'),
       decoration: BoxDecoration(
         color: _selected.contains(t.id)
@@ -840,7 +1037,7 @@ class TasksPageState extends State<TasksPage> with WidgetsBindingObserver {
                           Text(
                             t.title,
                             style: TextStyle(
-                              color: t.done ? muted : ink,
+                              color: t.done ? context.muted : context.ink,
                               fontSize: 16,
                               fontWeight: FontWeight.w600,
                               decoration: t.done
@@ -853,9 +1050,9 @@ class TasksPageState extends State<TasksPage> with WidgetsBindingObserver {
                               padding: const EdgeInsets.only(top: 5),
                               child: Text(
                                 info.join('  ·  '),
-                                style: const TextStyle(
+                                style: TextStyle(
                                   fontSize: 13,
-                                  color: muted,
+                                  color: context.muted,
                                 ),
                               ),
                             ),
@@ -871,7 +1068,7 @@ class TasksPageState extends State<TasksPage> with WidgetsBindingObserver {
                                   .split(RegExp('[,，]'))
                                   .map((e) => ' #${e.trim()}')
                                   .join(),
-                              style: const TextStyle(color: muted),
+                              style: TextStyle(color: context.muted),
                             ),
                         ],
                       ),
@@ -880,23 +1077,51 @@ class TasksPageState extends State<TasksPage> with WidgetsBindingObserver {
                   if (!multi)
                     PopupMenuButton<String>(
                       tooltip: '任务选项',
-                      itemBuilder: (_) => const [
-                        PopupMenuItem(value: 'assign', child: Text('移至项目')),
+                      itemBuilder: (_) => [
+                        PopupMenuItem(
+                          value: 'star',
+                          child: Text(t.star ? '取消要事' : '设为要事'),
+                        ),
+                        if (!t.done)
+                          const PopupMenuItem(
+                            value: 'delay',
+                            child: Text('顺延一天'),
+                          ),
+                        const PopupMenuItem(
+                          value: 'assign',
+                          child: Text('移至项目'),
+                        ),
                         PopupMenuItem(value: 'delete', child: Text('删除计划')),
                       ],
-                      onSelected: (v) =>
-                          v == 'assign' ? _assign([t]) : _delete([t]),
+                      onSelected: (v) => v == 'star'
+                          ? _star(t)
+                          : v == 'delay'
+                          ? _postpone(t)
+                          : v == 'assign'
+                          ? _assign([t])
+                          : _delete([t]),
                     ),
                 ],
               ),
+              if (t.delays >= 2 && !t.done && t.steps.isEmpty && !multi)
+                TextButton.icon(
+                  icon: const Icon(Icons.account_tree_outlined),
+                  onPressed: () => _edit(t),
+                  label: const Text('已经多次顺延，拆成小步骤'),
+                ),
               if (!multi)
                 Align(
                   alignment: Alignment.centerRight,
                   child: Wrap(
                     children: [
+                      if (!t.done)
+                        TextButton(
+                          onPressed: () => widget.onQuick(t),
+                          child: const Text('先做 5 分钟'),
+                        ),
                       TextButton.icon(
                         style: TextButton.styleFrom(
-                          foregroundColor: muted,
+                          foregroundColor: context.muted,
                           visualDensity: VisualDensity.compact,
                         ),
                         onPressed: () => _note(t),
@@ -920,6 +1145,36 @@ class TasksPageState extends State<TasksPage> with WidgetsBindingObserver {
           ),
         ),
       ),
+    );
+    if (multi) return content;
+    return Dismissible(
+      key: ValueKey('swipe-${t.id}'),
+      direction: t.done
+          ? DismissDirection.startToEnd
+          : DismissDirection.horizontal,
+      background: Container(
+        alignment: Alignment.centerLeft,
+        padding: const EdgeInsets.all(16),
+        color: context.tint,
+        child: Text(t.done ? '恢复待办' : '完成'),
+      ),
+      secondaryBackground: Container(
+        alignment: Alignment.centerRight,
+        padding: const EdgeInsets.all(16),
+        color: context.tint,
+        child: const Text('顺延一天'),
+      ),
+      confirmDismiss: (dir) async {
+        if (_saving) return false;
+        if (dir == DismissDirection.startToEnd) {
+          await _setDone([t], !t.done);
+        } else if (await confirm(context, '将「${t.title}」顺延一天？', '顺延') &&
+            mounted) {
+          await _postpone(t);
+        }
+        return false;
+      },
+      child: content,
     );
   }
 }

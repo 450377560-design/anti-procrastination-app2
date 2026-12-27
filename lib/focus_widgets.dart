@@ -1,12 +1,8 @@
+import 'skin.dart';
+
 import 'package:material_ui/material_ui.dart';
 
 import 'focus_bridge.dart';
-
-const paper = Color(0xfff7f9f6);
-const teal = Color(0xff096657);
-const ink = Color(0xff153d38);
-const muted = Color(0xff506e67);
-const tint = Color(0xffdceee7);
 
 class LandscapeTimer extends StatelessWidget {
   final FocusState state;
@@ -40,20 +36,13 @@ class LandscapeTimer extends StatelessWidget {
         ? '休息一下吧'
         : '预计${end.day == now.day ? '' : '明天'} $time 结束';
     return Material(
-      color: const Color(0xffe3f4ee),
+      color: context.tint,
       borderRadius: BorderRadius.circular(26),
       clipBehavior: Clip.antiAlias,
       child: Stack(
         alignment: Alignment.topCenter,
         children: [
-          const Positioned.fill(
-            child: Image(
-              image: AssetImage('assets/lake.png'),
-              fit: BoxFit.fitWidth,
-              alignment: Alignment.bottomCenter,
-              excludeFromSemantics: true,
-            ),
-          ),
+          const Positioned.fill(child: SkinBanner(clock: true)),
           LayoutBuilder(
             builder: (context, box) {
               final width = box.maxWidth;
@@ -63,8 +52,8 @@ class LandscapeTimer extends StatelessWidget {
                   SizedBox(height: width * .07),
                   Text(
                     label,
-                    style: const TextStyle(
-                      color: muted,
+                    style: TextStyle(
+                      color: context.muted,
                       fontSize: 15,
                       fontWeight: FontWeight.w600,
                       letterSpacing: 2,
@@ -91,7 +80,7 @@ class LandscapeTimer extends StatelessWidget {
                               clockText(done ? 0 : seconds),
                               textScaler: TextScaler.noScaling,
                               style: TextStyle(
-                                color: ink,
+                                color: context.ink,
                                 fontSize: width * .217,
                                 height: 1.16,
                                 fontFeatures: const [
@@ -109,7 +98,7 @@ class LandscapeTimer extends StatelessWidget {
                   Text(
                     hint,
                     textAlign: TextAlign.center,
-                    style: const TextStyle(color: muted, fontSize: 14),
+                    style: TextStyle(color: context.muted, fontSize: 14),
                   ),
                   SizedBox(height: width * .48),
                 ],
@@ -163,8 +152,12 @@ class Presets extends StatelessWidget {
                             ? onCustom
                             : () => onChoose(m),
                         style: OutlinedButton.styleFrom(
-                          foregroundColor: selected ? teal : muted,
-                          backgroundColor: selected ? tint : Colors.white,
+                          foregroundColor: selected
+                              ? context.teal
+                              : context.muted,
+                          backgroundColor: selected
+                              ? context.tint
+                              : context.card,
                           padding: const EdgeInsets.symmetric(
                             horizontal: 3,
                             vertical: 10,
@@ -172,7 +165,7 @@ class Presets extends StatelessWidget {
                           minimumSize: const Size(0, 48),
                           side: BorderSide(
                             width: selected ? 1.6 : 1,
-                            color: selected ? teal : const Color(0xffd6e1db),
+                            color: selected ? context.teal : context.tint,
                           ),
                           shape: RoundedRectangleBorder(
                             borderRadius: BorderRadius.circular(14),
@@ -219,27 +212,24 @@ class FocusOptions extends StatelessWidget {
   Widget build(BuildContext context) {
     final blocked = data.plannerOn && !data.notifications;
     return Material(
-      color: Colors.white,
+      color: context.card,
       borderRadius: BorderRadius.circular(20),
       clipBehavior: Clip.antiAlias,
       child: Column(
         children: [
           if (data.idle) ...[
             _option(
+              context,
               Icons.lock_outline_rounded,
               '锁屏显示',
               '开始时打开简洁计时页',
               data.lock,
               onLock,
             ),
-            const Divider(
-              height: 1,
-              indent: 60,
-              endIndent: 16,
-              color: Color(0xffe6ece8),
-            ),
+            const Divider(height: 1, indent: 60, endIndent: 16),
           ],
           _option(
+            context,
             Icons.bedtime_outlined,
             '晚间计划',
             blocked ? '通知被关闭，请检查权限' : '每天 ${hhmm(data.reminder)}  ·  提醒我规划明天',
@@ -253,6 +243,7 @@ class FocusOptions extends StatelessWidget {
   }
 
   Widget _option(
+    BuildContext context,
     IconData icon,
     String title,
     String description,
@@ -269,7 +260,7 @@ class FocusOptions extends StatelessWidget {
               padding: const EdgeInsets.fromLTRB(16, 16, 0, 16),
               child: Row(
                 children: [
-                  Icon(icon, color: teal, size: 23),
+                  Icon(icon, color: context.teal, size: 23),
                   const SizedBox(width: 14),
                   Expanded(
                     child: Column(
@@ -277,9 +268,9 @@ class FocusOptions extends StatelessWidget {
                       children: [
                         Text(
                           title,
-                          style: const TextStyle(
+                          style: TextStyle(
                             fontSize: 16,
-                            color: ink,
+                            color: context.ink,
                             fontWeight: FontWeight.w600,
                           ),
                         ),
@@ -289,17 +280,17 @@ class FocusOptions extends StatelessWidget {
                           style: TextStyle(
                             fontSize: 13,
                             height: 1.4,
-                            color: edit != null ? teal : muted,
+                            color: edit != null ? context.teal : context.muted,
                           ),
                         ),
                       ],
                     ),
                   ),
                   if (edit != null)
-                    const Icon(
+                    Icon(
                       Icons.chevron_right_rounded,
                       size: 20,
-                      color: muted,
+                      color: context.muted,
                     ),
                 ],
               ),

@@ -55,7 +55,7 @@ class FocusDao {
   }
 
   static const secondsSql =
-      'COALESCE(actual_seconds,actual_minutes*60,MAX(0,(end_ts-start_ts)/1000),0)';
+      'COALESCE(actual_seconds,actual_minutes*60,CAST(MAX(0,(end_ts-start_ts)/1000) AS INTEGER),0)';
 
   static Future<List<FocusRecord>> recent() async {
     final db = await AppDb.db;

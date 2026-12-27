@@ -18,10 +18,22 @@ android {
     // Opt-in parallel installation for testers with a differently signed APK.
     val parallelInstall = System.getenv("ANTIPRO_PARALLEL") == "true"
 
+    val stableInstall = System.getenv("ANTIPRO_STABLE") == "true"
+    check(!stableInstall || !parallelInstall)
+    if (stableInstall) {
+        signingConfigs.create("privateRelease") {
+            storeFile = file(requireNotNull(System.getenv("PLAN_SIGN_STORE")))
+            storePassword = requireNotNull(System.getenv("PLAN_SIGN_PASSWORD"))
+            keyAlias = "planrelease"
+            keyPassword = storePassword
+            storeType = "PKCS12"
+        }
+    }
     defaultConfig {
         applicationId = "com.wenxue.antiprocrastinationapp2"
         if (parallelInstall) applicationIdSuffix = ".preview"
-        manifestPlaceholders["appLabel"] = if (parallelInstall) "计划与专注·体验" else "计划与专注"
+        if (stableInstall) applicationIdSuffix = ".stable"
+        manifestPlaceholders["appLabel"] = if(stableInstall) "计划与专注·长期版" else if (parallelInstall) "计划与专注·体验" else "计划与专注"
         minSdk = flutter.minSdkVersion
         targetSdk = 36
         versionCode = flutter.versionCode
@@ -29,7 +41,9 @@ android {
     }
 
     // Optional local trial APK, never implicitly sign a production release.
-    if (System.getenv("ANTIPRO_PREVIEW") == "true") {
+    if (stableInstall) {
+        buildTypes.getByName("release").signingConfig = signingConfigs.getByName("privateRelease")
+    } else if (System.getenv("ANTIPRO_PREVIEW") == "true") {
         buildTypes.getByName("release").signingConfig = signingConfigs.getByName("debug")
     }
 }

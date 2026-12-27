@@ -1,3 +1,7 @@
+import '../skin.dart';
+
+import 'package:shared_preferences/shared_preferences.dart';
+
 import '../widgets/plan_calendar.dart';
 import '../widgets/project_summary.dart';
 import '../models/project.dart';
@@ -6,7 +10,6 @@ import 'package:material_ui/material_ui.dart';
 import 'package:fl_chart/fl_chart.dart';
 
 import 'settings_equivalents_page.dart';
-import '../focus_widgets.dart';
 
 import '../db/dao_focus.dart';
 import '../db/dao_task.dart';
@@ -132,6 +135,7 @@ class _StatsPageState extends State<StatsPage> {
     final allMin = await FocusDao.minutesAll();
 
     return {
+      'weekKey': fmt(weekStart),
       'focusTodayMin': focusTodayMin,
       'focusWeekMin': focusWeekMin,
       'sessionsToday': todaySessions.where((r) => r['completed'] == 1).length,
@@ -280,6 +284,8 @@ class _StatsPageState extends State<StatsPage> {
                   ProjectSummary(items: m['projects']),
                   const SizedBox(height: 12),
                 ],
+                WeeklyReview(week: m['weekKey'] as String),
+                const SizedBox(height: 12),
                 _streakCard(
                   (m['streak'] as int?) ?? 0,
                   (m['points'] as int?) ?? 0,
@@ -346,14 +352,14 @@ class _StatsPageState extends State<StatsPage> {
   Widget _focusCard(String title, int minutes, int sessions, int? interrupt) {
     return Container(
       decoration: BoxDecoration(
-        color: interrupt == null ? tint : teal,
+        color: interrupt == null ? context.tint : context.teal,
         borderRadius: BorderRadius.circular(20),
       ),
       padding: const EdgeInsets.all(15),
       child: DefaultTextStyle(
         style: TextStyle(
           fontFamily: 'Roboto',
-          color: interrupt == null ? ink : Colors.white,
+          color: interrupt == null ? context.ink : context.palette.onPrimary,
           fontSize: 14,
         ),
         child: Column(
@@ -547,4 +553,93 @@ class _StatsPageState extends State<StatsPage> {
       ],
     );
   }
+}
+
+class WeeklyReview extends StatefulWidget {
+  const WeeklyReview({super.key, required this.week});
+  final String week;
+  @override
+  State<WeeklyReview> createState() => _ReviewState();
+}
+
+class _ReviewState extends State<WeeklyReview> {
+  String key = '';
+  final notes = TextEditingController();
+  bool busy = true;
+  @override
+  void initState() {
+    super.initState();
+    load(widget.week);
+  }
+
+  Future<void> load(String week) async {
+    final sp = await SharedPreferences.getInstance();
+    if (!mounted) return;
+    setState(() {
+      key = week;
+      notes.text = sp.getString('review.$week') ?? '';
+      busy = false;
+    });
+  }
+
+  @override
+  void dispose() {
+    notes.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => Card(
+    child: Padding(
+      padding: const EdgeInsets.all(16),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Text('每周复盘', style: Theme.of(context).textTheme.titleMedium),
+          if (!busy) ...[
+            DropdownButton<String>(
+              value: key,
+              isExpanded: true,
+              items: List.generate(52, (i) {
+                final d = DateTime.parse(widget.week);
+                final date = DateTime(
+                  d.year,
+                  d.month,
+                  d.day - i * 7,
+                ).toIso8601String().split('T').first;
+                return DropdownMenuItem(
+                  value: date,
+                  child: Text('${i == 0 ? "本周 · " : ""}$date 起'),
+                );
+              }),
+              onChanged: (s) {
+                if (s != null) load(s);
+              },
+            ),
+            TextField(
+              controller: notes,
+              minLines: 2,
+              maxLines: 5,
+              decoration: InputDecoration(
+                filled: true,
+                fillColor: context.paper,
+                hintText: '有什么进展？卡在哪里？下周先做哪一步？',
+              ),
+              onChanged: (v) async {
+                final week = key;
+                await (await SharedPreferences.getInstance()).setString(
+                  'review.$week',
+                  v,
+                );
+              },
+            ),
+            Text(
+              '修改自动保存',
+              style: TextStyle(color: context.muted, fontSize: 12),
+            ),
+          ],
+        ],
+      ),
+    ),
+  );
 }

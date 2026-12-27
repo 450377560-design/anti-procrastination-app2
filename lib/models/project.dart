@@ -36,7 +36,7 @@ class ProjectGroup {
 class ProjectWeek {
   ProjectWeek(this.name);
   final String name;
-  int seconds = 0, total = 0, completed = 0;
+  int planned = 0, delays = 0, seconds = 0, total = 0, completed = 0;
 
   static List<ProjectWeek> summarize(
     List<Map<String, Object?>> plans,
@@ -50,6 +50,8 @@ class ProjectWeek {
 
     for (final plan in plans) {
       final group = row(plan);
+      group.planned += plan['planned'] as int? ?? 0;
+      group.delays += plan['delays'] as int? ?? 0;
       group.total += (plan['total'] as int);
       group.completed += (plan['done'] as int);
     }

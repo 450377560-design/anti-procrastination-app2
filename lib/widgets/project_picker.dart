@@ -1,9 +1,10 @@
+import '../skin.dart';
+
 import 'package:material_ui/material_ui.dart';
 
 import '../db/dao_task.dart';
 import '../models/project.dart';
 import '../utils/color_hash.dart';
-import '../focus_widgets.dart';
 
 Future<String?> chooseProject(
   BuildContext context, {
@@ -81,9 +82,9 @@ class _ProjectChooserState extends State<_ProjectChooser> {
                     children: [
                       if (key.isNotEmpty && !exact)
                         ListTile(
-                          leading: const Icon(
+                          leading: Icon(
                             Icons.create_new_folder_outlined,
-                            color: teal,
+                            color: context.teal,
                           ),
                           title: Text('新建「$query」'),
                           onTap: () => Navigator.pop(context, query),
@@ -103,7 +104,7 @@ class _ProjectChooserState extends State<_ProjectChooser> {
                           title: Text(name),
                           trailing:
                               projectKey(widget.initial) == projectKey(name)
-                              ? const Icon(Icons.check, color: teal)
+                              ? Icon(Icons.check, color: context.teal)
                               : null,
                           onTap: () => Navigator.pop(context, name),
                         ),
@@ -134,10 +135,10 @@ Future<void> chooseColor(BuildContext context, String project) async {
           children: [
             Text(
               '项目颜色 · $project',
-              style: const TextStyle(fontSize: 20, fontWeight: FontWeight.bold),
+              style: TextStyle(fontSize: 20, fontWeight: FontWeight.bold),
             ),
             const SizedBox(height: 6),
-            const Text('同一项目在所有日期使用相同颜色。', style: TextStyle(color: muted)),
+            Text('同一项目在所有日期使用相同颜色。', style: TextStyle(color: context.muted)),
             const SizedBox(height: 16),
             Wrap(
               spacing: 8,

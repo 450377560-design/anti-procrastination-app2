@@ -1,6 +1,6 @@
 name: anti_procrastination_app2
 description: 日计划、任务笔记、专注计时与统计
-version: 2.1.0+210
+version: 2.5.0+250
 publish_to: none
 
 environment:

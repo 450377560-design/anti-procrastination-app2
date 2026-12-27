@@ -233,6 +233,7 @@ void main() {
     await tapText(t, '今天');
     expect(find.text('整理笔记'), findsNothing);
     await tapText(t, '明天');
+    await tapText(t, '已完成 · 1');
     await t.longPress(find.text('整理笔记'));
     await t.pumpAndSettle();
     expect(find.text('已选 1'), findsOneWidget);

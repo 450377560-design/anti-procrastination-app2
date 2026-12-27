@@ -64,6 +64,8 @@ void main() {
     });
     await launch(t, FakeAndroid(), plan: true);
     final group = find.byKey(const ValueKey('group-课题组'));
+    expect(find.text('实验乙'), findsNothing);
+    await tapText(t, '已完成 · 1');
     expect(
       find.descendant(of: group, matching: find.byType(Checkbox)),
       findsNWidgets(2),
@@ -138,24 +140,27 @@ void main() {
     await settle(t);
     final day = find.byKey(ValueKey('calendar-$today'));
     expect(find.text('已完成 1'), findsOneWidget);
-    expect(find.text('未完成 1'), findsOneWidget);
+    expect(find.text('今日待办 1'), findsOneWidget);
     expect(
       find.descendant(of: day, matching: find.text('1')),
       findsNWidgets(now.day == 1 ? 3 : 2),
     );
     await t.tap(day);
     await settle(t);
+    await tapText(t, '已完成 · 1');
     expect(find.text('已读'), findsOneWidget);
     await t.tap(find.byType(Checkbox).first);
     await settle(t);
     await tapText(t, '统计');
     expect(find.text('已完成 2'), findsOneWidget);
-    expect(find.text('未完成 0'), findsOneWidget);
+    expect(find.text('今日待办 0'), findsOneWidget);
     await t.ensureVisible(day);
     await settle(t);
     await t.tap(day);
     await settle(t);
     expect(find.text('全部完成'), findsOneWidget);
+    expect(find.text('待写'), findsNothing);
+    await tapText(t, '已完成 · 2');
     expect(find.text('待写'), findsOneWidget);
     await close(t);
   });
@@ -196,7 +201,7 @@ void main() {
       expect(find.text('2024年$m月'), findsOneWidget);
     }
     expect(find.text('已完成 12'), findsOneWidget);
-    expect(find.text('未完成 10'), findsOneWidget);
+    expect(find.text('逾期 10'), findsOneWidget);
     final leap = find.byKey(const ValueKey('calendar-2024-02-29'));
     await t.ensureVisible(leap);
     await settle(t);

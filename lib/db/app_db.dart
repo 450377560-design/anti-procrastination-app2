@@ -1,23 +1,43 @@
-import 'dart:async';
 import 'package:sqflite/sqflite.dart';
 
-/// 统一的数据库入口。
-/// - 首次打开时确保专注相关三张表存在；
-/// - 其他表（任务/模板/笔记）由各自 Dao 负责创建即可。
 class AppDb {
-  static Database? _db;
+  static Future<Database>? _opening;
 
-  static Future<Database> get db async {
-    if (_db != null) return _db!;
-    final dir = await getDatabasesPath();
-    final path = '$dir/anti_procrastination_app2.db';
+  static Future<Database> get db => _opening ??= _open();
 
-    _db = await openDatabase(
-      path,
-      version: 2,
-      onOpen: (d) async {
-        // 专注会话表
-        await d.execute('''
+  static Future<Database> _open() async {
+    try {
+      return await openDatabase(
+        '${await getDatabasesPath()}/anti_procrastination_app2.db',
+        version: 4,
+        onCreate: (d, _) => migrate(d),
+        onUpgrade: (d, _, _) => migrate(d),
+      );
+    } catch (_) {
+      _opening = null;
+      rethrow;
+    }
+  }
+
+  static Future<void> close() async {
+    final open = _opening;
+    _opening = null;
+    if (open != null) await (await open).close();
+  }
+
+  static Future<void> migrate(Database d) async {
+    // Version 2 sometimes contains only the timer tables.
+    await d.execute('''CREATE TABLE IF NOT EXISTS tasks(
+      id INTEGER PRIMARY KEY AUTOINCREMENT, title TEXT NOT NULL, date TEXT NOT NULL,
+      priority INTEGER DEFAULT 2, done INTEGER DEFAULT 0, description TEXT,
+      start_time TEXT, end_time TEXT, expected_minutes INTEGER, labels TEXT,
+      project TEXT, estimate_pomos INTEGER, actual_pomos INTEGER DEFAULT 0, note TEXT
+    )''');
+    await d.execute('''CREATE TABLE IF NOT EXISTS templates(
+      id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL, payload TEXT NOT NULL
+    )''');
+
+    await d.execute('''
           CREATE TABLE IF NOT EXISTS focus_sessions(
             id INTEGER PRIMARY KEY AUTOINCREMENT,
             start_ts INTEGER,
@@ -29,8 +49,8 @@ class AppDb {
           )
         ''');
 
-        // 打断记录表
-        await d.execute('''
+    // 打断记录表
+    await d.execute('''
           CREATE TABLE IF NOT EXISTS interruptions(
             id INTEGER PRIMARY KEY AUTOINCREMENT,
             session_id INTEGER,
@@ -39,8 +59,8 @@ class AppDb {
           )
         ''');
 
-        // 休息时长表（暂停累加）
-        await d.execute('''
+    // 休息时长表（暂停累加）
+    await d.execute('''
           CREATE TABLE IF NOT EXISTS focus_rest(
             id INTEGER PRIMARY KEY AUTOINCREMENT,
             session_id INTEGER,
@@ -48,8 +68,50 @@ class AppDb {
             seconds INTEGER
           )
         ''');
-      },
+
+    Future<void> extend(String table, Map<String, String> fields) async {
+      final cols = await d.rawQuery('PRAGMA table_info($table)');
+      for (final f in fields.entries) {
+        if (!cols.any((c) => c['name'] == f.key)) {
+          await d.execute('ALTER TABLE $table ADD COLUMN ${f.key} ${f.value}');
+        }
+      }
+    }
+
+    await extend('tasks', {
+      'estimate_pomos': 'INTEGER',
+      'actual_pomos': 'INTEGER DEFAULT 0',
+      'note': 'TEXT',
+      'project': 'TEXT',
+      'labels': 'TEXT',
+      'description': 'TEXT',
+      'expected_minutes': 'INTEGER',
+      'start_time': 'TEXT',
+      'end_time': 'TEXT',
+      'priority': 'INTEGER DEFAULT 2',
+      'done': 'INTEGER DEFAULT 0',
+    });
+    await extend('focus_sessions', {
+      'token': 'TEXT',
+      'actual_seconds': 'INTEGER',
+      'task_title': 'TEXT',
+      'project': 'TEXT',
+      'actual_minutes': 'INTEGER',
+      'completed': 'INTEGER',
+      'task_id': 'INTEGER',
+    });
+    // Preserve the project at the time of the session, even after task deletion.
+    await d.execute("""
+      UPDATE focus_sessions SET project = COALESCE(
+        (SELECT project FROM tasks WHERE id=focus_sessions.task_id), '')
+      WHERE project IS NULL
+    """);
+    await d.execute(
+      'CREATE UNIQUE INDEX IF NOT EXISTS by_token ON focus_sessions(token)',
     );
-    return _db!;
+    await d.execute('CREATE INDEX IF NOT EXISTS by_day ON tasks(date)');
+    await d.execute(
+      'CREATE INDEX IF NOT EXISTS by_end ON focus_sessions(end_ts)',
+    );
   }
 }

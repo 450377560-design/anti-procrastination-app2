@@ -1,13 +1,20 @@
-import 'package:flutter/material.dart';
+import '../widgets/plan_calendar.dart';
+import '../widgets/project_summary.dart';
+import '../models/project.dart';
+
+import 'package:material_ui/material_ui.dart';
 import 'package:fl_chart/fl_chart.dart';
-import 'package:intl/intl.dart';
+
+import 'settings_equivalents_page.dart';
+import '../focus_widgets.dart';
 
 import '../db/dao_focus.dart';
 import '../db/dao_task.dart';
 import '../widgets/equivalents_card.dart';
 
 class StatsPage extends StatefulWidget {
-  const StatsPage({super.key});
+  final ValueChanged<DateTime> onDate;
+  const StatsPage({super.key, required this.onDate});
   @override
   State<StatsPage> createState() => _StatsPageState();
 }
@@ -25,31 +32,46 @@ class _StatsPageState extends State<StatsPage> {
     // 今日、本周时间范围
     final now = DateTime.now();
     final todayStart = DateTime(now.year, now.month, now.day);
-    final todayEnd = todayStart.add(const Duration(days: 1)).subtract(const Duration(seconds: 1));
-    final weekStart = todayStart.subtract(Duration(days: todayStart.weekday - 1));
-    final weekEnd = weekStart.add(const Duration(days: 7)).subtract(const Duration(seconds: 1));
+    final todayEnd = todayStart
+        .add(const Duration(days: 1))
+        .subtract(const Duration(milliseconds: 1));
+    final weekStart = todayStart.subtract(
+      Duration(days: todayStart.weekday - 1),
+    );
+    final weekEnd = weekStart
+        .add(const Duration(days: 7))
+        .subtract(const Duration(milliseconds: 1));
 
     // 今日/本周 专注分钟 & 会话
     int _sumMinutes(List<Map<String, Object?>> rows) {
       int total = 0;
       for (final r in rows) {
-        final m = (r['minutes'] as int?) ?? 0;
+        final m = (r['seconds'] as int?) ?? 0;
         total += m;
       }
-      return total;
+      return total ~/ 60;
     }
 
-    final todaySessions = await FocusDao.loadSessionsBetween(todayStart, todayEnd);
+    final todaySessions = await FocusDao.loadSessionsBetween(
+      todayStart,
+      todayEnd,
+    );
     final weekSessions = await FocusDao.loadSessionsBetween(weekStart, weekEnd);
     final focusTodayMin = _sumMinutes(todaySessions);
     final focusWeekMin = _sumMinutes(weekSessions);
 
     // 今日中断次数
-    final todayInter = await FocusDao.loadInterruptionsBetween(todayStart, todayEnd);
+    final todayInter = await FocusDao.loadInterruptionsBetween(
+      todayStart,
+      todayEnd,
+    );
     final interruptToday = todayInter.length;
 
     // 今日休息时长（秒）
-    final restSecToday = await FocusDao.restSecondsBetween(todayStart, todayEnd);
+    final restSecToday = await FocusDao.restSecondsBetween(
+      todayStart,
+      todayEnd,
+    );
 
     // 近 7 天打断分布
     final interAll = await FocusDao.loadInterruptionsBetween(
@@ -66,8 +88,14 @@ class _StatsPageState extends State<StatsPage> {
     // 近 7 天专注分钟（柱状）
     final last7 = <int>[];
     for (int i = 6; i >= 0; i--) {
-      final d0 = DateTime(now.year, now.month, now.day).subtract(Duration(days: i));
-      final d1 = d0.add(const Duration(days: 1)).subtract(const Duration(milliseconds: 1));
+      final d0 = DateTime(
+        now.year,
+        now.month,
+        now.day,
+      ).subtract(Duration(days: i));
+      final d1 = d0
+          .add(const Duration(days: 1))
+          .subtract(const Duration(milliseconds: 1));
       final rows = await FocusDao.loadSessionsBetween(d0, d1);
       last7.add(_sumMinutes(rows));
     }
@@ -79,31 +107,35 @@ class _StatsPageState extends State<StatsPage> {
     // 本月任务日历 + 完成率
     String fmt(DateTime x) =>
         '${x.year.toString().padLeft(4, '0')}-${x.month.toString().padLeft(2, '0')}-${x.day.toString().padLeft(2, '0')}';
-    final monthStart = DateTime(now.year, now.month, 1);
-    final monthEnd = DateTime(now.year, now.month + 1, 0);
-    final calendar = await TaskDao.countsByDateRange(fmt(monthStart), fmt(monthEnd));
+    final weekPlans = await TaskDao.projectCounts(fmt(weekStart), fmt(weekEnd));
 
     // 今日/近 7 日完成率
-    final todayCounts = await TaskDao.countsByDateRange(fmt(todayStart), fmt(todayStart));
+    final sevenStart = DateTime(now.year, now.month, now.day - 6);
+    final first = DateTime(now.year, now.month);
+    final counts = await TaskDao.countsByDateRange(
+      fmt(sevenStart.isBefore(first) ? sevenStart : first),
+      fmt(DateTime(now.year, now.month + 1, 0)),
+    );
     final todayKey = fmt(todayStart);
-    final todayTotal = (todayCounts[todayKey]?['total'] as int?) ?? 0;
-    final todayDone = (todayCounts[todayKey]?['done'] as int?) ?? 0;
-
-    final sevenStart = todayStart.subtract(const Duration(days: 6));
-    final sevenCounts = await TaskDao.countsByDateRange(fmt(sevenStart), fmt(todayStart));
+    final todayTotal = counts[todayKey]?['total'] ?? 0;
+    final todayDone = counts[todayKey]?['done'] ?? 0;
     int total7 = 0, done7 = 0;
-    for (final v in sevenCounts.values) {
-      total7 += (v['total'] as int?) ?? 0;
-      done7 += (v['done'] as int?) ?? 0;
+    for (final entry in counts.entries) {
+      if (entry.key.compareTo(fmt(sevenStart)) < 0 ||
+          entry.key.compareTo(todayKey) > 0)
+        continue;
+      final v = entry.value;
+      total7 += (v['total']) ?? 0;
+      done7 += (v['done']) ?? 0;
     }
     final monthMin = await FocusDao.minutesThisMonth();
-    final allMin   = await FocusDao.minutesAll();
+    final allMin = await FocusDao.minutesAll();
 
     return {
       'focusTodayMin': focusTodayMin,
       'focusWeekMin': focusWeekMin,
-      'sessionsToday': todaySessions.length,
-      'sessionsWeek': weekSessions.length,
+      'sessionsToday': todaySessions.where((r) => r['completed'] == 1).length,
+      'sessionsWeek': weekSessions.where((r) => r['completed'] == 1).length,
       'interruptToday': interruptToday,
 
       'restToday': restSecToday,
@@ -113,16 +145,18 @@ class _StatsPageState extends State<StatsPage> {
       'streak': streak,
       'points': points,
 
-      'monthStart': monthStart,
-      'calendar': calendar,
+      'today': todayStart,
+      'calendar': DayCounts.from(counts)
+        ..removeWhere((key, _) => key.compareTo(fmt(first)) < 0),
+      'projects': ProjectWeek.summarize(weekPlans, weekSessions),
 
       'todayTotal': todayTotal,
       'todayDone': todayDone,
       'total7': total7,
-      'done7': done7, 
+      'done7': done7,
 
       'focusMonthMin': monthMin,
-      'focusAllMin': allMin, 
+      'focusAllMin': allMin,
     };
   }
 
@@ -134,19 +168,77 @@ class _StatsPageState extends State<StatsPage> {
         if (snap.connectionState != ConnectionState.done) {
           return const Center(child: CircularProgressIndicator());
         }
-        final m = snap.data ?? const {};
-        return SafeArea( // ← 避免被 AppBar/刘海遮住
+        if (snap.hasError)
+          return Center(
+            child: FilledButton(
+              onPressed: () => setState(() {
+                _future = _load();
+              }),
+              child: const Text('统计加载失败，重试'),
+            ),
+          );
+        final m = snap.requireData;
+        return SafeArea(
+          // ← 避免被 AppBar/刘海遮住
           child: RefreshIndicator(
-            onRefresh: () async => setState(() => _future = _load()),
+            onRefresh: () async {
+              setState(() {
+                _future = _load();
+              });
+              await _future;
+            },
             child: ListView(
               padding: const EdgeInsets.all(12),
               children: [
-                // 顶部专注两张卡
                 Row(
                   children: [
-                    Expanded(child: _focusCard('今日专注', m['focusTodayMin'] ?? 0, m['sessionsToday'] ?? 0, m['interruptToday'] ?? 0)),
+                    const Expanded(
+                      child: Text(
+                        '统计',
+                        style: TextStyle(
+                          fontSize: 26,
+                          fontWeight: FontWeight.bold,
+                        ),
+                      ),
+                    ),
+                    TextButton.icon(
+                      icon: const Icon(Icons.tune),
+                      label: const Text('时间换算设置'),
+                      onPressed: () async {
+                        await Navigator.push(
+                          context,
+                          MaterialPageRoute(
+                            builder: (_) => const SettingsEquivalentsPage(),
+                          ),
+                        );
+                        if (mounted)
+                          setState(() {
+                            _future = _load();
+                          });
+                      },
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 14),
+                Row(
+                  children: [
+                    Expanded(
+                      child: _focusCard(
+                        '今日专注',
+                        m['focusTodayMin'] ?? 0,
+                        m['sessionsToday'] ?? 0,
+                        m['interruptToday'] ?? 0,
+                      ),
+                    ),
                     const SizedBox(width: 12),
-                    Expanded(child: _focusCard('本周专注', m['focusWeekMin'] ?? 0, m['sessionsWeek'] ?? 0, null)),
+                    Expanded(
+                      child: _focusCard(
+                        '本周专注',
+                        m['focusWeekMin'] ?? 0,
+                        m['sessionsWeek'] ?? 0,
+                        null,
+                      ),
+                    ),
                   ],
                 ),
                 const SizedBox(height: 12),
@@ -154,28 +246,47 @@ class _StatsPageState extends State<StatsPage> {
                 // 今日/近7日完成率
                 Row(
                   children: [
-                    Expanded(child: _rateCard('今日任务完成率', m['todayDone'] ?? 0, m['todayTotal'] ?? 0)),
+                    Expanded(
+                      child: _rateCard(
+                        '今日任务完成率',
+                        m['todayDone'] ?? 0,
+                        m['todayTotal'] ?? 0,
+                      ),
+                    ),
                     const SizedBox(width: 12),
-                    Expanded(child: _rateCard('近 7 日完成率', m['done7'] ?? 0, m['total7'] ?? 0)),
+                    Expanded(
+                      child: _rateCard(
+                        '近 7 日完成率',
+                        m['done7'] ?? 0,
+                        m['total7'] ?? 0,
+                      ),
+                    ),
                   ],
                 ),
                 const SizedBox(height: 12),
 
-                _streakCard((m['streak'] as int?) ?? 0, (m['points'] as int?) ?? 0),
+                Card(
+                  child: Padding(
+                    padding: const EdgeInsets.all(12),
+                    child: PlanCalendar(
+                      initialDate: m['today'] as DateTime,
+                      initialCounts: m['calendar'] as DayCounts,
+                      onDate: widget.onDate,
+                    ),
+                  ),
+                ),
+                const SizedBox(height: 12),
+                if ((m['projects'] as List<ProjectWeek>).isNotEmpty) ...[
+                  ProjectSummary(items: m['projects']),
+                  const SizedBox(height: 12),
+                ],
+                _streakCard(
+                  (m['streak'] as int?) ?? 0,
+                  (m['points'] as int?) ?? 0,
+                ),
                 const SizedBox(height: 12),
                 _restCard((m['restToday'] as int?) ?? 0),
                 const SizedBox(height: 12),
-
-                // 把专注时间换算成具象等价物（可配置）
-                EquivalentsCard(
-                  todayMinutes: (m['focusTodayMin'] as int?) ?? 0,
-                  weekMinutes:  (m['focusWeekMin']  as int?) ?? 0,
-                  monthMinutes: (m['focusMonthMin'] as int?) ?? 0,
-                  allMinutes:   (m['focusAllMin']   as int?) ?? 0,
-                  title: '把专注时间换算成…',
-                ),
-                const SizedBox(height: 12),
-                
 
                 // 近 7 天专注分钟柱状图
                 Card(
@@ -184,7 +295,10 @@ class _StatsPageState extends State<StatsPage> {
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
-                        const Text('近 7 天专注时长（分钟）', style: TextStyle(fontWeight: FontWeight.bold)),
+                        const Text(
+                          '近 7 天专注时长（分钟）',
+                          style: TextStyle(fontWeight: FontWeight.bold),
+                        ),
                         const SizedBox(height: 12),
                         _bar7Days((m['last7'] as List<int>?) ?? const []),
                       ],
@@ -197,26 +311,28 @@ class _StatsPageState extends State<StatsPage> {
                 Card(
                   child: Padding(
                     padding: const EdgeInsets.all(12),
-                    child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-                      const Text('近 7 天打断分布', style: TextStyle(fontWeight: FontWeight.bold)),
-                      const SizedBox(height: 12),
-                      _pieChart((m['inter'] as Map<String, int>?) ?? const {}),
-                    ]),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        const Text(
+                          '近 7 天打断分布',
+                          style: TextStyle(fontWeight: FontWeight.bold),
+                        ),
+                        const SizedBox(height: 12),
+                        _pieChart(
+                          (m['inter'] as Map<String, int>?) ?? const {},
+                        ),
+                      ],
+                    ),
                   ),
                 ),
                 const SizedBox(height: 12),
 
-                // 本月任务日历
-                Card(
-                  child: Padding(
-                    padding: const EdgeInsets.all(12),
-                    child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-                      const Text('本月任务完成日历', style: TextStyle(fontWeight: FontWeight.bold)),
-                      const SizedBox(height: 8),
-                      _calendarMonth((m['monthStart'] as DateTime?) ?? DateTime.now(),
-                          (m['calendar'] as Map<String, Map<String, int>>?) ?? const {}),
-                    ]),
-                  ),
+                EquivalentsCard(
+                  todayMinutes: m['focusTodayMin'],
+                  weekMinutes: m['focusWeekMin'],
+                  monthMinutes: m['focusMonthMin'],
+                  allMinutes: m['focusAllMin'],
                 ),
                 const SizedBox(height: 12),
               ],
@@ -228,17 +344,30 @@ class _StatsPageState extends State<StatsPage> {
   }
 
   Widget _focusCard(String title, int minutes, int sessions, int? interrupt) {
-    String mm(int x) => '${(x ~/ 60).toString().padLeft(2, '0')}小时${(x % 60).toString().padLeft(2, '0')}分钟';
-    return Card(
-      child: ListTile(
-        leading: const Icon(Icons.timer_outlined),
-        title: Text(title),
-        subtitle: Column(
+    return Container(
+      decoration: BoxDecoration(
+        color: interrupt == null ? tint : teal,
+        borderRadius: BorderRadius.circular(20),
+      ),
+      padding: const EdgeInsets.all(15),
+      child: DefaultTextStyle(
+        style: TextStyle(
+          fontFamily: 'Roboto',
+          color: interrupt == null ? ink : Colors.white,
+          fontSize: 14,
+        ),
+        child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            Text('专注：${mm(minutes)}'),  // ← 修正
-            Text('完成次数：$sessions'),
-            if (interrupt != null) Text('今日打断：$interrupt 次'),
+            Text(title),
+            const SizedBox(height: 8),
+            Text(
+              '$minutes 分钟',
+              style: const TextStyle(fontSize: 23, fontWeight: FontWeight.bold),
+            ),
+            const SizedBox(height: 8),
+            Text('完成 $sessions 轮'),
+            Text(interrupt == null ? '周一至今' : '中断 $interrupt 次'),
           ],
         ),
       ),
@@ -250,13 +379,16 @@ class _StatsPageState extends State<StatsPage> {
     return Card(
       child: Padding(
         padding: const EdgeInsets.all(12),
-        child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-          Text(title, style: const TextStyle(fontWeight: FontWeight.bold)),
-          const SizedBox(height: 6),
-          LinearProgressIndicator(value: pct),
-          const SizedBox(height: 6),
-          Text('$done / $total（${(pct * 100).toStringAsFixed(0)}%）'),
-        ]),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(title, style: const TextStyle(fontWeight: FontWeight.bold)),
+            const SizedBox(height: 6),
+            LinearProgressIndicator(value: pct),
+            const SizedBox(height: 6),
+            Text('$done / $total（${(pct * 100).toStringAsFixed(0)}%）'),
+          ],
+        ),
       ),
     );
   }
@@ -274,7 +406,7 @@ class _StatsPageState extends State<StatsPage> {
   Widget _restCard(int seconds) {
     final h = seconds ~/ 3600;
     final m = (seconds % 3600) ~/ 60;
-    final txt = '${h.toString().padLeft(2, '0')}小时${m.toString().padLeft(2, '0')}分钟';
+    final txt = h == 0 ? '$m 分 ${seconds % 60} 秒' : '$h 小时 $m 分钟';
     return Card(
       child: ListTile(
         leading: const Icon(Icons.self_improvement_outlined),
@@ -286,7 +418,7 @@ class _StatsPageState extends State<StatsPage> {
 
   Widget _bar7Days(List<int> mins) {
     final data = mins.length == 7 ? mins : List<int>.filled(7, 0);
-    final maxV = (data.isEmpty ? 0 : data.reduce((a, b) => a > b ? a : b)).clamp(0, 120);
+    final maxV = (data.isEmpty ? 0 : data.reduce((a, b) => a > b ? a : b));
     return AspectRatio(
       aspectRatio: 1.6,
       child: BarChart(
@@ -294,15 +426,28 @@ class _StatsPageState extends State<StatsPage> {
           gridData: FlGridData(show: false),
           borderData: FlBorderData(show: false),
           titlesData: FlTitlesData(
-            leftTitles: const AxisTitles(sideTitles: SideTitles(showTitles: false)),
-            rightTitles: const AxisTitles(sideTitles: SideTitles(showTitles: false)),
-            topTitles: const AxisTitles(sideTitles: SideTitles(showTitles: false)),
+            leftTitles: const AxisTitles(
+              sideTitles: SideTitles(showTitles: false),
+            ),
+            rightTitles: const AxisTitles(
+              sideTitles: SideTitles(showTitles: false),
+            ),
+            topTitles: const AxisTitles(
+              sideTitles: SideTitles(showTitles: false),
+            ),
             bottomTitles: AxisTitles(
               sideTitles: SideTitles(
                 showTitles: true,
-                reservedSize: 26,
+                reservedSize: 44,
                 getTitlesWidget: (value, meta) {
-                  final labels = ['-6', '-5', '-4', '-3', '-2', '-1', '今天'];
+                  final labels = [
+                    for (int i = 6; i > 0; i--)
+                      '一二三四五六日'[DateTime.now()
+                              .subtract(Duration(days: i))
+                              .weekday -
+                          1],
+                    '今',
+                  ];
                   return Padding(
                     padding: const EdgeInsets.only(top: 6),
                     child: Text(labels[value.toInt().clamp(0, 6)]),
@@ -319,11 +464,13 @@ class _StatsPageState extends State<StatsPage> {
                   BarChartRodData(
                     toY: data[i].toDouble(),
                     width: 16,
-                    borderRadius: const BorderRadius.vertical(top: Radius.circular(6)),
+                    borderRadius: const BorderRadius.vertical(
+                      top: Radius.circular(6),
+                    ),
                     color: Theme.of(context).colorScheme.primary,
                   ),
                 ],
-              )
+              ),
           ],
           maxY: (maxV == 0 ? 60 : (maxV * 1.2)).toDouble(),
         ),
@@ -351,12 +498,13 @@ class _StatsPageState extends State<StatsPage> {
       );
     }
     final total = inter.values.fold<int>(0, (a, b) => a + b);
-    final entries = inter.entries.toList()..sort((a, b) => b.value.compareTo(a.value));
+    final entries = inter.entries.toList()
+      ..sort((a, b) => b.value.compareTo(a.value));
 
     return Column(
       children: [
-        AspectRatio(
-          aspectRatio: 1.6,
+        SizedBox(
+          height: 212,
           child: PieChart(
             PieChartData(
               sectionsSpace: 2,
@@ -367,8 +515,12 @@ class _StatsPageState extends State<StatsPage> {
                     value: entries[i].value.toDouble(),
                     color: _palette[i % _palette.length], // ← 不同颜色
                     title: '${((entries[i].value * 100) / total).round()}%',
-                    radius: 60,
-                    titleStyle: const TextStyle(color: Colors.white, fontWeight: FontWeight.bold),
+                    radius: 56,
+                    showTitle: false,
+                    titleStyle: const TextStyle(
+                      color: Colors.white,
+                      fontWeight: FontWeight.bold,
+                    ),
                   ),
               ],
             ),
@@ -392,85 +544,6 @@ class _StatsPageState extends State<StatsPage> {
             trailing: Text('${e.value} · $pct%'),
           );
         }),
-      ],
-    );
-  }
-
-  Widget _calendarMonth(DateTime monthStart, Map<String, Map<String, int>> counts) {
-    final firstWeekday = DateTime(monthStart.year, monthStart.month, 1).weekday; // 1=Mon..7=Sun
-    final nextMonthStart = DateTime(monthStart.year, monthStart.month + 1, 1);
-    final daysInMonth = nextMonthStart.subtract(const Duration(days: 1)).day;
-
-    // 顶部：一到日
-    final wlabels = ['一', '二', '三', '四', '五', '六', '日'];
-    final header = Row(
-      mainAxisAlignment: MainAxisAlignment.spaceBetween,
-      children: wlabels
-          .map((e) => Expanded(
-                child: Center(child: Text(e, style: const TextStyle(fontWeight: FontWeight.bold))),
-              ))
-          .toList(),
-    );
-
-    // 单元格们
-    List<Widget> cells = [];
-    // 补足月初前的空白
-    for (int i = 1; i < firstWeekday; i++) {
-      cells.add(Container());
-    }
-
-    String keyOf(DateTime d) =>
-        '${d.year.toString().padLeft(4, '0')}-${d.month.toString().padLeft(2, '0')}-${d.day.toString().padLeft(2, '0')}';
-
-    for (int day = 1; day <= daysInMonth; day++) {
-      final d = DateTime(monthStart.year, monthStart.month, day);
-      final key = keyOf(d);
-      final info = counts[key];
-      final total = info?['total'] ?? 0;
-      final done = info?['done'] ?? 0;
-      final rate = (total == 0) ? 0 : ((done * 100) ~/ total);
-
-      final color = total == 0
-          ? Colors.grey.withValues(alpha: .10)
-          : (rate >= 80
-              ? Colors.green.withValues(alpha: .18)
-              : (rate >= 50 ? Colors.orange.withValues(alpha: .18) : Colors.red.withValues(alpha: .18)));
-
-      cells.add(Container(
-        margin: const EdgeInsets.all(3),   // 稍微缩小，给高度留余量
-        padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 6),
-        decoration: BoxDecoration(
-          color: color,
-          borderRadius: BorderRadius.circular(10),
-          border: Border.all(color: Colors.black12),
-        ),
-        child: Column(
-          mainAxisAlignment: MainAxisAlignment.center,
-          children: [
-            Text(day.toString(), style: const TextStyle(fontWeight: FontWeight.bold)),
-            const SizedBox(height: 2),
-            Text(
-              total == 0 ? '-' : '完成 $done/$total',
-              style: const TextStyle(fontSize: 12),
-              overflow: TextOverflow.ellipsis,
-            ),
-          ],
-        ),
-      ));
-    }
-
-    return Column(
-      children: [
-        header,
-        const SizedBox(height: 6),
-        // 关键：设置 childAspectRatio < 1，让单元格更高，避免 Column 溢出
-        GridView.count(
-          crossAxisCount: 7,
-          shrinkWrap: true,
-          physics: const NeverScrollableScrollPhysics(),
-          childAspectRatio: 0.85, // ← 增高格子，解决 BOTTOM OVERFLOWED
-          children: cells,
-        ),
       ],
     );
   }

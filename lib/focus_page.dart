@@ -1,233 +1,514 @@
+import 'utils/color_hash.dart';
+import 'models/project.dart';
+
 import 'dart:async';
-import 'package:flutter/material.dart';
-import 'db/dao_focus.dart';
-import 'db/dao_task.dart';
+
+import 'package:clock/clock.dart';
+import 'package:material_ui/material_ui.dart';
+import 'package:flutter/services.dart';
+
+import 'focus_bridge.dart';
+import 'focus_widgets.dart';
+import 'sheets.dart';
+
 import 'models/task.dart';
+import 'db/dao_focus.dart';
+import 'db/app_db.dart';
 
 class FocusPage extends StatefulWidget {
-  final int minutes;   // 必填：专注分钟
-  final Task? task;    // 可选：来自任务页的任务
-
-  const FocusPage({super.key, required this.minutes, this.task});
-
+  const FocusPage({
+    super.key,
+    required this.onNavigate,
+    required this.onPick,
+    required this.onChanged,
+  });
+  final ValueChanged<String> onNavigate;
+  final VoidCallback onPick;
+  final void Function(bool active, bool changed) onChanged;
   @override
-  State<FocusPage> createState() => _FocusPageState();
+  State<FocusPage> createState() => FocusPageState();
 }
 
-class _FocusPageState extends State<FocusPage> {
-  int? _sessionId;
-  bool _running = false;
-  bool _paused  = false;
-  int  _remainingSec = 0;
+class FocusPageState extends State<FocusPage> with WidgetsBindingObserver {
+  FocusState? _data;
+  int? _taskId;
+  String _title = '';
+  String _project = '';
+  List<FocusRecord> _history = [];
+  String? _syncedToken;
+  bool _starting = false;
+  final _scroll = ScrollController();
 
-  int  _restAccum = 0;            // 已累计的休息秒数
-  DateTime? _pauseStart;          // 暂停起点（用于累计休息）
-  Timer? _tick;
+  Future<void> selectTask(Task task) async {
+    if (_data == null || _busy) {
+      _message('正在读取计时，请稍后再选计划');
+      return;
+    }
+    if (!_data!.idle) {
+      _message('已有一轮专注，请先继续或结束本轮');
+      return;
+    }
+    setState(() {
+      _taskId = task.id;
+      _title = task.title;
+      _project = projectName(task.project);
+    });
+    if (_scroll.hasClients) _scroll.jumpTo(0);
+    final mins = task.expectedMinutes ?? 25;
+    await _configure(mins.clamp(5, 180), _data!.lock);
+    if (mins < 5 || mins > 180) _message('单轮专注支持 5–180 分钟，已调整本轮时长');
+  }
+
+  Future<void> _start() async {
+    if (_starting || _busy) return;
+    _starting = true;
+    try {
+      await _startSelected();
+    } on Exception {
+      if (mounted) _message('读取关联计划失败，请重试。');
+    } finally {
+      _starting = false;
+    }
+  }
+
+  Future<void> _startSelected() async {
+    if (_taskId != null) {
+      final tasks = await (await AppDb.db).query(
+        'tasks',
+        where: 'id=?',
+        whereArgs: [_taskId],
+      );
+      if (!mounted) return;
+      if (tasks.isEmpty || tasks.first['done'] == 1) {
+        setState(() {
+          _taskId = null;
+          _title = '';
+          _project = '';
+        });
+        _message('计划已删除或完成，请重新选择。');
+        return;
+      }
+      _title = tasks.first['title'] as String;
+      _project = projectName(tasks.first['project'] as String?);
+    }
+    await _send('startFocus', {
+      'taskId': _taskId ?? 0,
+      'title': _title,
+      'project': _project,
+    });
+  }
+
+  Timer? _pulse;
+  bool _busy = false;
+  bool _refreshPending = false;
+  bool _failed = false;
+  bool _foreground = true;
+  bool _congratulate = false;
+  final _elapsed = clock.stopwatch();
 
   @override
   void initState() {
     super.initState();
-    _remainingSec = widget.minutes * 60; // 不自动开始，等用户点击
+    WidgetsBinding.instance.addObserver(this);
+    FocusBridge.channel.setMethodCallHandler((call) async {
+      if (call.method == 'changed' && mounted) await _refresh();
+    });
+    _refresh();
   }
 
   @override
   void dispose() {
-    _tick?.cancel();
+    _scroll.dispose();
+    _pulse?.cancel();
+    WidgetsBinding.instance.removeObserver(this);
+    FocusBridge.channel.setMethodCallHandler(null);
     super.dispose();
   }
 
-  void _start() async {
-    if (_running) return;
-    final id = await FocusDao.startSession(
-      plannedMinutes: widget.minutes,
-      taskId: widget.task?.id,
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    _foreground = state == AppLifecycleState.resumed;
+    if (_foreground) {
+      _refresh();
+    } else {
+      _pulse?.cancel();
+    }
+  }
+
+  int get _seconds {
+    final s = _data!;
+    if (!s.running) return s.seconds;
+    return ((s.remainingMs - _elapsed.elapsedMilliseconds + 999) ~/ 1000).clamp(
+      0,
+      s.minutes * 60,
     );
-    setState(() {
-      _sessionId = id;
-      _running = true;
-      _paused  = false;
-      _remainingSec = widget.minutes * 60;
+  }
+
+  void _sync(FocusState next) {
+    _pulse?.cancel();
+    _elapsed
+      ..reset()
+      ..start();
+    if (next.outcome == 'completed' &&
+        (_data?.idle == false ||
+            (_data == null &&
+                next.records.isNotEmpty &&
+                DateTime.now()
+                        .difference(next.records.first.at)
+                        .inMinutes
+                        .abs() <
+                    5))) {
+      _congratulate = true;
+      if (_data == null && next.records.isNotEmpty) {
+        _title = next.records.first.title;
+        _project = next.records.first.project;
+        _taskId = next.records.first.taskId;
+      }
+    }
+    if (!next.idle || next.outcome != 'completed') _congratulate = false;
+    _data = next;
+    _failed = false;
+    if (!_foreground || next.paused) return;
+    _pulse = Timer.periodic(Duration(seconds: next.running ? 1 : 30), (timer) {
+      if (next.running && _seconds == 0) {
+        timer.cancel();
+        _refresh();
+      } else {
+        setState(() {});
+      }
     });
-    _tick?.cancel();
-    _tick = Timer.periodic(const Duration(seconds: 1), (t) {
-      if (!_paused) {
-        if (_remainingSec > 0) {
-          setState(() => _remainingSec--);
-        } else {
-          _onAutoFinish();
+  }
+
+  Future<void> _refresh() async {
+    if (_busy) {
+      _refreshPending = true;
+      return;
+    }
+    await _send('state');
+  }
+
+  Future<void> _send(String method, [Map<String, Object>? args]) async {
+    if (_busy || !mounted) return;
+    setState(() => _busy = true);
+    try {
+      // Keep permission + action atomic: Android may resume the activity
+      // before the permission result returns, causing a concurrent refresh.
+      if ((method == 'startFocus' ||
+              (method == 'planner' && args?['enabled'] == true)) &&
+          !_data!.notifications) {
+        final permission = await FocusBridge.send('permission');
+        if (!mounted) return;
+        _sync(permission);
+        if (!permission.notifications) {
+          if (method == 'planner') {
+            _message('请允许通知后再开启晚间提醒。', settings: true);
+            return;
+          }
+          _message('将继续计时，但可能没有通知提醒。', settings: true);
         }
       }
-    });
-  }
-
-  Future<void> _onAutoFinish() async {
-    if (_sessionId == null) return;
-    // 自动结束视为完成
-    // 若此时处于暂停，补齐休息时间
-    if (_paused && _pauseStart != null) {
-      _restAccum += DateTime.now().difference(_pauseStart!).inSeconds;
-    }
-    await FocusDao.finishSession(_sessionId!, completed: true, restSeconds: _restAccum);
-    _cleanup();
-    if (!mounted) return;
-    ScaffoldMessenger.of(context).showSnackBar(
-      const SnackBar(content: Text('太棒了，本次专注完成！(+10 积分)')),
-    );
-  }
-
-  Future<void> _togglePause() async {
-    if (!_running) return;
-    if (_paused) {
-      // 继续：把这段暂停时间计入休息
-      if (_pauseStart != null) {
-        _restAccum += DateTime.now().difference(_pauseStart!).inSeconds;
+      final next = await FocusBridge.send(method, args);
+      if (!mounted) return;
+      _sync(next);
+      if (!next.idle) {
+        _taskId = next.taskId == 0 ? null : next.taskId;
+        _title = next.title;
+        _project = next.project;
       }
-      setState(() {
-        _paused = false;
-        _pauseStart = null;
-      });
-    } else {
-      // 开始暂停
-      setState(() {
-        _paused = true;
-        _pauseStart = DateTime.now();
-      });
+      final token = next.records.firstOrNull?.token ?? '';
+      bool changed = false;
+      if (_syncedToken != token) {
+        changed = await FocusDao.sync(next.records);
+        _history = await FocusDao.recent();
+        _syncedToken = token;
+      }
+      if (!mounted) return;
+      widget.onChanged(!next.idle, changed);
+      if (method == 'state') {
+        final route = await FocusBridge.channel.invokeMethod<String>(
+          'destination',
+        );
+        if (mounted && route != null) widget.onNavigate(route);
+      }
+    } on Exception catch (e) {
+      if (!mounted) return;
+      if (method == 'state') {
+        _failed = true;
+      } else {
+        _refreshPending = true;
+        _message(e is PlatformException ? e.message ?? '操作失败，请重试' : '操作失败，请重试');
+      }
+    } finally {
+      if (mounted) {
+        setState(() => _busy = false);
+        if (_refreshPending) {
+          _refreshPending = false;
+          _refresh();
+        }
+      }
     }
+  }
+
+  void _message(String value, {bool settings = false}) {
+    ScaffoldMessenger.of(context)
+      ..hideCurrentSnackBar()
+      ..showSnackBar(
+        SnackBar(
+          content: Text(value),
+          action: settings
+              ? SnackBarAction(
+                  label: '打开设置',
+                  onPressed: () => _send('settings'),
+                )
+              : null,
+        ),
+      );
+  }
+
+  Future<void> _configure(int minutes, bool lock) async {
+    _congratulate = false;
+    await _send('configure', {'minutes': minutes, 'lock': lock});
+  }
+
+  Future<void> _editMinutes() async {
+    final data = _data!;
+    final value = await chooseMinutes(context, data.minutes);
+    if (value != null && mounted) await _configure(value, data.lock);
+  }
+
+  Future<void> _completeTask() async {
+    if (_taskId == null) return;
+    final id = _taskId!;
+    await (await AppDb.db).update(
+      'tasks',
+      {'done': 1},
+      where: 'id=?',
+      whereArgs: [id],
+    );
+    if (!mounted) return;
+    widget.onChanged(false, true);
+    setState(() {
+      _taskId = null;
+      _title = '';
+      _project = '';
+    });
+    _message('已勾选计划');
+    await FocusBridge.channel.invokeMethod<bool>('remind', {'id': id});
   }
 
   Future<void> _stop() async {
-    if (_sessionId == null) {
-      _cleanup();
-      return;
+    final reason = await chooseReason(context);
+    if (reason != null && mounted && !_data!.idle) {
+      await _send('stopFocus', {
+        'reason': reason,
+        'success': reason == '#success',
+      });
     }
-    // 先选“完成 / 被打断”
-    final action = await showDialog<String>(
-      context: context,
-      builder: (ctx) => AlertDialog(
-        title: const Text('结束专注'),
-        content: const Text('请选择本次结果'),
-        actions: [
-          TextButton(onPressed: () => Navigator.pop(ctx, 'interrupt'), child: const Text('被打断')),
-          TextButton(onPressed: () => Navigator.pop(ctx, 'complete'),  child: const Text('完成')),
-          TextButton(onPressed: () => Navigator.pop(ctx, 'cancel'),    child: const Text('取消')),
-        ],
-      ),
-    );
-    if (!mounted || action == null || action == 'cancel') return;
-
-    bool completed = action == 'complete';
-    // 若被打断，采集原因
-    if (!completed) {
-      final reason = await _askInterruptionReason();
-      if (reason != null && reason.trim().isNotEmpty) {
-        await FocusDao.addInterruption(_sessionId!, reason.trim());
-      }
-    }
-    // 若仍在暂停，补齐休息时间
-    if (_paused && _pauseStart != null) {
-      _restAccum += DateTime.now().difference(_pauseStart!).inSeconds;
-    }
-    await FocusDao.finishSession(_sessionId!, completed: completed, restSeconds: _restAccum);
-    _cleanup(); // 重置当前页 UI（不 pop，避免黑屏）
   }
 
-  Future<String?> _askInterruptionReason() async {
-    final reasons = ['消息/来电', '想刷手机', '被人打断', '去做别的事', '身体不适', '其他'];
-    final controller = TextEditingController();
-    return showDialog<String>(
-      context: context,
-      builder: (ctx) => AlertDialog(
-        title: const Text('打断原因'),
-        content: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Wrap(
-              spacing: 8,
-              runSpacing: 8,
-              children: reasons
-                  .map((r) => ActionChip(label: Text(r), onPressed: () => Navigator.pop(ctx, r)))
-                  .toList(),
-            ),
-            const SizedBox(height: 12),
-            TextField(controller: controller, decoration: const InputDecoration(hintText: '自定义原因')),
-          ],
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(ctx, controller.text.trim().isEmpty ? null : controller.text.trim()),
-            child: const Text('确定'),
-          ),
-        ],
-      ),
-    );
-  }
-
-  void _cleanup() {
-    _tick?.cancel();
-    _tick = null;
-    setState(() {
-      _running = false;
-      _paused = false;
-      _pauseStart = null;
-      _sessionId = null;
-      _restAccum = 0;
-      _remainingSec = widget.minutes * 60;
+  Future<void> _planner(TimeOfDay time, bool on) async {
+    await _send('planner', {
+      'hour': time.hour,
+      'minute': time.minute,
+      'enabled': on,
     });
-  }
-
-  String _fmt() {
-    final m = _remainingSec ~/ 60;
-    final s = _remainingSec % 60;
-    return '${m.toString().padLeft(2, '0')}:${s.toString().padLeft(2, '0')}';
   }
 
   @override
   Widget build(BuildContext context) {
-    return Center(
-      child: Padding(
-        padding: const EdgeInsets.all(16),
-        child: _running
-            ? Column(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  Text(_fmt(), style: const TextStyle(fontSize: 64, fontWeight: FontWeight.bold)),
-                  const SizedBox(height: 8),
-                  if (_paused)
-                    Text('休息中… 已休息 ${(_restAccum / 60).floor()} 分 ${_restAccum % 60} 秒',
-                        style: const TextStyle(color: Colors.grey)),
+    final data = _data;
+    if (data == null || _failed) {
+      return Scaffold(
+        body: Center(
+          child: _failed
+              ? FilledButton(
+                  onPressed: _busy ? null : _refresh,
+                  child: const Text('读取计时失败，点此重试'),
+                )
+              : const CircularProgressIndicator(),
+        ),
+      );
+    }
+    final now = DateTime.now();
+    final today = _history.where((r) => DateUtils.isSameDay(r.at, now));
+    final minutes = today.fold(0, (sum, r) => sum + r.seconds) ~/ 60;
+    final seconds = _seconds;
+    final accent = _project.isEmpty
+        ? teal
+        : ProjectTheme.color(context, _project);
+    return Scaffold(
+      body: SafeArea(
+        child: Align(
+          alignment: Alignment.topCenter,
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: 530),
+            child: ListView(
+              controller: _scroll,
+              padding: const EdgeInsets.fromLTRB(20, 8, 20, 24),
+              children: [
+                Row(
+                  children: [
+                    const Expanded(
+                      child: Text(
+                        '专注',
+                        style: TextStyle(
+                          fontSize: 27,
+                          fontWeight: FontWeight.w700,
+                          letterSpacing: 1,
+                          color: ink,
+                        ),
+                      ),
+                    ),
+                    TextButton.icon(
+                      onPressed: () => showRecords(context, _history),
+                      icon: const Icon(Icons.history_rounded, size: 21),
+                      label: const Text('专注记录'),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 10),
+                if (_title.isNotEmpty || data.idle)
+                  ListTile(
+                    contentPadding: EdgeInsets.zero,
+                    leading: Icon(
+                      _project.isEmpty
+                          ? Icons.event_note_rounded
+                          : Icons.folder_rounded,
+                      color: accent,
+                    ),
+                    subtitle: _project.isEmpty
+                        ? null
+                        : Text(
+                            _project,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(
+                              color: accent,
+                              fontWeight: FontWeight.w600,
+                            ),
+                          ),
+                    title: Text(
+                      _title.isEmpty ? '关联计划（可选）' : _title,
+                      maxLines: 2,
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                    onTap: data.idle ? widget.onPick : null,
+                    trailing: !data.idle
+                        ? null
+                        : _title.isEmpty
+                        ? const Icon(Icons.chevron_right)
+                        : IconButton(
+                            tooltip: '取消关联',
+                            onPressed: () => setState(() {
+                              _taskId = null;
+                              _title = '';
+                              _project = '';
+                            }),
+                            icon: const Icon(Icons.close),
+                          ),
+                  ),
+                LandscapeTimer(
+                  state: data,
+                  seconds: seconds,
+                  done: _congratulate,
+                  now: now,
+                  onEdit: _busy || !data.idle ? null : _editMinutes,
+                ),
+                const SizedBox(height: 20),
+                if (data.idle) ...[
+                  if (_congratulate && _taskId != null)
+                    TextButton.icon(
+                      onPressed: _busy ? null : _completeTask,
+                      icon: const Icon(Icons.check_circle_outline),
+                      label: const Text('同时标记计划为已完成'),
+                    ),
+                  Presets(
+                    minutes: data.minutes,
+                    disabled: _busy,
+                    onChoose: (m) => _configure(m, data.lock),
+                    onCustom: _editMinutes,
+                  ),
                   const SizedBox(height: 16),
+                  FilledButton.icon(
+                    onPressed: _busy ? null : _start,
+                    icon: const Icon(Icons.play_arrow_rounded, size: 28),
+                    label: Text(_congratulate ? '再来一轮' : '开始专注'),
+                  ),
+                ] else ...[
+                  LinearProgressIndicator(
+                    value: 1 - seconds / (data.minutes * 60),
+                    minHeight: 6,
+                    color: accent,
+                    backgroundColor: accent.withValues(alpha: .12),
+                    borderRadius: BorderRadius.circular(3),
+                    semanticsLabel: '本轮进度',
+                  ),
+                  const SizedBox(height: 18),
                   Row(
-                    mainAxisSize: MainAxisSize.min,
                     children: [
-                      ElevatedButton.icon(
-                        onPressed: _togglePause,
-                        icon: Icon(_paused ? Icons.play_arrow : Icons.pause),
-                        label: Text(_paused ? '继续' : '暂停'),
+                      Expanded(
+                        child: OutlinedButton(
+                          style: OutlinedButton.styleFrom(
+                            minimumSize: const Size(0, 56),
+                            side: const BorderSide(color: Color(0xffa6c3b9)),
+                            shape: RoundedRectangleBorder(
+                              borderRadius: BorderRadius.circular(18),
+                            ),
+                          ),
+                          onPressed: _busy ? null : _stop,
+                          child: const Text('结束'),
+                        ),
                       ),
                       const SizedBox(width: 12),
-                      OutlinedButton.icon(
-                        onPressed: _stop,
-                        icon: const Icon(Icons.stop),
-                        label: const Text('停止'),
+                      Expanded(
+                        flex: 2,
+                        child: FilledButton.icon(
+                          onPressed: _busy
+                              ? null
+                              : () => _send(
+                                  data.paused ? 'resumeFocus' : 'pauseFocus',
+                                ),
+                          icon: Icon(
+                            data.paused
+                                ? Icons.play_arrow_rounded
+                                : Icons.pause_rounded,
+                          ),
+                          label: Text(data.paused ? '继续专注' : '暂停'),
+                        ),
                       ),
                     ],
                   ),
                 ],
-              )
-            : Column(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  const Icon(Icons.timer_outlined, size: 72),
-                  const SizedBox(height: 12),
-                  Text('准备开始 ${widget.minutes} 分钟专注', style: const TextStyle(fontSize: 16)),
-                  const SizedBox(height: 16),
-                  ElevatedButton.icon(
-                    onPressed: _start,
-                    icon: const Icon(Icons.play_arrow),
-                    label: const Text('开始专注'),
+                const SizedBox(height: 24),
+                FocusOptions(
+                  data: data,
+                  busy: _busy,
+                  onLock: (v) => _configure(data.minutes, v),
+                  onTime: () async {
+                    final value = await showTimePicker(
+                      context: context,
+                      initialTime: data.reminder,
+                      helpText: '每天提醒我安排明天',
+                      cancelText: '取消',
+                      confirmText: '确定',
+                    );
+                    if (value != null && mounted)
+                      _planner(value, data.plannerOn);
+                  },
+                  onPlanner: (v) => _planner(data.reminder, v),
+                ),
+                const SizedBox(height: 14),
+                Center(
+                  child: Text(
+                    '今日已专注 $minutes 分钟  ·  完成 ${today.where((r) => r.completed).length} 轮',
+                    textAlign: TextAlign.center,
+                    style: const TextStyle(fontSize: 13, color: muted),
                   ),
-                ],
-              ),
+                ),
+              ],
+            ),
+          ),
+        ),
       ),
     );
   }

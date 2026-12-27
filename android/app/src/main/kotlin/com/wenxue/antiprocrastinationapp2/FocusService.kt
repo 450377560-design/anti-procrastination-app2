@@ -1,138 +1,88 @@
 package com.wenxue.antiprocrastinationapp2
 
-import android.app.*
-import android.content.*
-import android.os.*
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
+import android.app.Service
+import android.content.Context
+import android.content.Intent
+import android.os.Build
+import android.os.Handler
+import android.os.IBinder
+import android.os.Looper
 import androidx.core.app.NotificationCompat
-import kotlin.math.max
 
 class FocusService : Service() {
-    companion object {
-        private const val NOTIF_ID = 1001
-        private const val CHANNEL_ID = "focus_service"
-        private const val ACTION_STOP = "com.wenxue.antiprocrastinationapp2.ACTION_STOP"
-        private const val EXTRA_END = "endAt"
-        private const val EXTRA_LOCK = "lock"
-
-        fun start(ctx: Context, minutes: Int, lock: Boolean): Boolean {
-            val endAt = SystemClock.elapsedRealtime() + minutes * 60_000L
-            val i = Intent(ctx, FocusService::class.java).apply {
-                putExtra(EXTRA_END, endAt)
-                putExtra(EXTRA_LOCK, lock)
-            }
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                ctx.startForegroundService(i)
-            } else {
-                ctx.startService(i)
-            }
-            return true
-        }
-
-        fun stop(ctx: Context): Boolean {
-            val i = Intent(ctx, FocusService::class.java).apply { action = ACTION_STOP }
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                ctx.startForegroundService(i)
-            } else {
-                ctx.startService(i)
-            }
-            return true
-        }
-    }
-
-    private var endAt: Long = 0L
-    private var lock: Boolean = false
     private val handler = Handler(Looper.getMainLooper())
-
-    private val tick = object : Runnable {
+    private val session by lazy { FocusSession(this) }
+    private val timeout = object : Runnable {
         override fun run() {
-            val remaining = max(0L, endAt - SystemClock.elapsedRealtime())
-            val sec = (remaining / 1000L).toInt()
-            updateNotification(sec)
-            FocusBridge.onTick(sec)
-            if (remaining <= 0) {
-                FocusBridge.onFinish()
-                stopSelf()
-            } else {
-                handler.postDelayed(this, 1000L)
-            }
+            if (session.phase != "running") return stopSelf()
+            val time = session.remaining
+            if (time > 0) handler.postDelayed(this, time)
+            else session.checkDeadline()
         }
     }
 
-    private val userPresentReceiver = object : BroadcastReceiver() {
-        override fun onReceive(context: Context?, intent: Intent?) {
-            if (Intent.ACTION_USER_PRESENT == intent?.action) {
-                FocusBridge.onInterruption()
-            }
-        }
-    }
-
-    override fun onCreate() {
-        super.onCreate()
-        NotificationHelper.ensureChannel(this, CHANNEL_ID, "专注计时")
-        registerReceiver(userPresentReceiver, IntentFilter(Intent.ACTION_USER_PRESENT))
-    }
+    override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        if (intent?.action == ACTION_STOP) {
-            // 通知停止/外部停止 -> 视为打断
-            FocusBridge.onInterruption()
+        if (intent?.action == "stop") {
+            if (intent.getLongExtra("id", -1L) == session.id && session.phase == "running")
+                session.finish("通知栏结束")
+            if (session.phase != "running") stopSelf()
+            return START_NOT_STICKY
+        }
+        if (session.phase != "running") {
             stopSelf()
             return START_NOT_STICKY
         }
-
-        endAt = intent?.getLongExtra(EXTRA_END, 0L) ?: endAt
-        lock = intent?.getBooleanExtra(EXTRA_LOCK, false) ?: lock
-
-        startForeground(NOTIF_ID, buildNotification(0))
-        handler.removeCallbacksAndMessages(null)
-        handler.post(tick)
-
-        if (lock) launchLockActivity()
-        return START_NOT_STICKY
+        val manager = getSystemService(NotificationManager::class.java)
+        if (Build.VERSION.SDK_INT >= 26) manager.createNotificationChannel(
+            NotificationChannel("focus_channel", "专注计时", NotificationManager.IMPORTANCE_LOW))
+        manager.cancel(DONE)
+        val stop = PendingIntent.getService(this, 2001,
+            Intent(this, FocusService::class.java).setAction("stop")
+                .putExtra("id", session.id),
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
+        val notice = NotificationCompat.Builder(this, "focus_channel")
+            .setSmallIcon(android.R.drawable.ic_lock_idle_alarm)
+            .setContentTitle("专注中 · ${session.minutes} 分钟")
+            .setContentText("点按返回计时页")
+            .setWhen(System.currentTimeMillis() + session.remaining)
+            .setUsesChronometer(true).setChronometerCountDown(true)
+            .setOngoing(true).setOnlyAlertOnce(true)
+            .setContentIntent(openApp(this)).addAction(0, "提前结束", stop).build()
+        startForeground(11001, notice)
+        handler.removeCallbacks(timeout)
+        timeout.run()
+        return START_STICKY
     }
 
     override fun onDestroy() {
+        handler.removeCallbacks(timeout)
         super.onDestroy()
-        handler.removeCallbacksAndMessages(null)
-        try { unregisterReceiver(userPresentReceiver) } catch (_: Exception) {}
-        FocusBridge.onStop()
     }
 
-    private fun buildNotification(remainingSec: Int): Notification {
-        val stopIntent = Intent(this, FocusService::class.java).apply { action = ACTION_STOP }
-        val stopPI = PendingIntent.getService(
-            this, 0, stopIntent,
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-        )
+    companion object {
+        private const val DONE = 11002
+        private fun openApp(context: Context) = PendingIntent.getActivity(context, 2002,
+            Intent(context, MainActivity::class.java).putExtra("destination","focus").addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP),
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
 
-        val contentPI = PendingIntent.getActivity(
-            this, 1, Intent(this, MainActivity::class.java),
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-        )
-
-        return NotificationCompat.Builder(this, CHANNEL_ID)
-            .setContentTitle("专注中")
-            .setContentText("剩余 ${remainingSec}s · 点击停止")
-            .setSmallIcon(android.R.drawable.ic_lock_idle_alarm)
-            .setOngoing(true)
-            .setOnlyAlertOnce(true)
-            .setContentIntent(contentPI)
-            .addAction(NotificationCompat.Action(0, "停止", stopPI))
-            .build()
-    }
-
-    private fun updateNotification(remainingSec: Int) {
-        val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-        nm.notify(NOTIF_ID, buildNotification(remainingSec))
-    }
-
-    private fun launchLockActivity() {
-        val i = Intent(this, LockActivity::class.java).apply {
-            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
-            putExtra("endAt", endAt)
+        fun notifyDone(context: Context, minutes: Int) {
+            val manager = context.getSystemService(NotificationManager::class.java)
+            if (!manager.areNotificationsEnabled()) return
+            if (Build.VERSION.SDK_INT >= 26) manager.createNotificationChannel(
+                NotificationChannel("focus_done", "专注完成", NotificationManager.IMPORTANCE_DEFAULT))
+            val notice = NotificationCompat.Builder(context, "focus_done")
+                .setSmallIcon(android.R.drawable.ic_lock_idle_alarm)
+                .setContentTitle("完成了 $minutes 分钟专注")
+                .setContentText("休息一下，活动活动肩颈吧。")
+                .setContentIntent(openApp(context)).setAutoCancel(true).build()
+            try { manager.notify(DONE, notice) } catch (_: SecurityException) {
+                // Notifications may have been disabled during a session.
+            }
         }
-        startActivity(i)
     }
-
-    override fun onBind(intent: Intent?) = null
 }

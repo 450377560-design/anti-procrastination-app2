@@ -1,32 +1,30 @@
 name: anti_procrastination_app2
-description: Anti Procrastination App 2 (Flutter-only focus + tasks/templates/stats)
-publish_to: 'none'
+description: 日计划、任务笔记、专注计时与统计
+version: 2.1.0+210
+publish_to: none
 
 environment:
-  sdk: '>=3.0.0 <4.0.0'
+  sdk: ^3.14.0
 
 dependencies:
   flutter:
     sdk: flutter
-  flutter_localizations:
-    sdk: flutter  
+  material_ui: ^1.1.0
+  clock: ^1.1.2
   intl: ^0.20.0
-  sqflite: ^2.3.3+1    # 本地数据库
-  path: ^1.9.0         # join() 等路径方法
-  wakelock_plus: ^1.2.5
-  fl_chart: ^0.66.2     # ← 新增：图表
-  flutter_local_notifications: ^17.2.4
-  timezone: ^0.9.3   
+  sqflite: ^2.4.2
+  fl_chart: ^1.3.0
   path_provider: ^2.1.2
-  share_plus: ^10.0.2
+  share_plus: ^13.0.0
   shared_preferences: ^2.2.3
-  flutter_markdown: ^0.6.18+2
-
+  flutter_markdown_plus: ^1.0.0
 
 dev_dependencies:
   flutter_test:
     sdk: flutter
-  flutter_lints: ^3.0.2
+  sqflite_common_ffi: ^2.4.0
 
 flutter:
   uses-material-design: true
+  assets:
+    - assets/lake.png

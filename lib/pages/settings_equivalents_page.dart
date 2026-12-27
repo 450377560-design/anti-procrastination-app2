@@ -1,11 +1,13 @@
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
+
 import '../settings/equivalents_model.dart';
 import '../settings/equivalents_store.dart';
 
 class SettingsEquivalentsPage extends StatefulWidget {
   const SettingsEquivalentsPage({super.key});
   @override
-  State<SettingsEquivalentsPage> createState() => _SettingsEquivalentsPageState();
+  State<SettingsEquivalentsPage> createState() =>
+      _SettingsEquivalentsPageState();
 }
 
 class _SettingsEquivalentsPageState extends State<SettingsEquivalentsPage> {
@@ -32,13 +34,16 @@ class _SettingsEquivalentsPageState extends State<SettingsEquivalentsPage> {
     await EquivalentsStore.reset();
     await _load();
     if (!mounted) return;
-    ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('已恢复默认映射')));
+    ScaffoldMessenger.of(context)
+        .showSnackBar(const SnackBar(content: Text('已恢复默认映射')));
   }
 
   Future<void> _edit({EquivalentUnit? unit, int? index}) async {
     final emojiCtrl = TextEditingController(text: unit?.emoji ?? '🎯');
     final nameCtrl = TextEditingController(text: unit?.name ?? '');
-    final minCtrl  = TextEditingController(text: unit?.minutes.toString() ?? '60');
+    final minCtrl = TextEditingController(
+      text: unit?.minutes.toString() ?? '60',
+    );
 
     final ok = await showDialog<bool>(
       context: context,
@@ -47,8 +52,14 @@ class _SettingsEquivalentsPageState extends State<SettingsEquivalentsPage> {
         content: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
-            TextField(controller: emojiCtrl, decoration: const InputDecoration(labelText: '图标(Emoji)')),
-            TextField(controller: nameCtrl, decoration: const InputDecoration(labelText: '名称')),
+            TextField(
+              controller: emojiCtrl,
+              decoration: const InputDecoration(labelText: '图标(Emoji)'),
+            ),
+            TextField(
+              controller: nameCtrl,
+              decoration: const InputDecoration(labelText: '名称'),
+            ),
             TextField(
               controller: minCtrl,
               decoration: const InputDecoration(labelText: '对应分钟数(>=1)'),
@@ -57,8 +68,14 @@ class _SettingsEquivalentsPageState extends State<SettingsEquivalentsPage> {
           ],
         ),
         actions: [
-          TextButton(onPressed: () => Navigator.pop(c, false), child: const Text('取消')),
-          FilledButton(onPressed: () => Navigator.pop(c, true), child: const Text('保存')),
+          TextButton(
+            onPressed: () => Navigator.pop(c, false),
+            child: const Text('取消'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(c, true),
+            child: const Text('保存'),
+          ),
         ],
       ),
     );
@@ -67,7 +84,8 @@ class _SettingsEquivalentsPageState extends State<SettingsEquivalentsPage> {
     final minutes = int.tryParse(minCtrl.text.trim());
     if (minutes == null || minutes <= 0) {
       if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('分钟数需为正整数')));
+      ScaffoldMessenger.of(context)
+          .showSnackBar(const SnackBar(content: Text('分钟数需为正整数')));
       return;
     }
 
@@ -92,7 +110,11 @@ class _SettingsEquivalentsPageState extends State<SettingsEquivalentsPage> {
       appBar: AppBar(
         title: const Text('等价单位配置'),
         actions: [
-          IconButton(onPressed: _reset, icon: const Icon(Icons.restore), tooltip: '恢复默认'),
+          IconButton(
+            onPressed: _reset,
+            icon: const Icon(Icons.restore),
+            tooltip: '恢复默认',
+          ),
           const SizedBox(width: 4),
           FilledButton(onPressed: _save, child: const Text('保存')),
           const SizedBox(width: 8),
@@ -103,7 +125,7 @@ class _SettingsEquivalentsPageState extends State<SettingsEquivalentsPage> {
         child: const Icon(Icons.add),
       ),
       body: _units.isEmpty
-          ? const Center(child: CircularProgressIndicator())
+          ? const Center(child: Text('点击右下角添加换算单位'))
           : ReorderableListView.builder(
               itemBuilder: (c, i) {
                 final u = _units[i];
@@ -115,7 +137,10 @@ class _SettingsEquivalentsPageState extends State<SettingsEquivalentsPage> {
                   trailing: Wrap(
                     spacing: 6,
                     children: [
-                      IconButton(icon: const Icon(Icons.edit), onPressed: () => _edit(unit: u, index: i)),
+                      IconButton(
+                        icon: const Icon(Icons.edit),
+                        onPressed: () => _edit(unit: u, index: i),
+                      ),
                       IconButton(
                         icon: const Icon(Icons.delete_outline),
                         onPressed: () => setState(() => _units.removeAt(i)),
@@ -126,8 +151,7 @@ class _SettingsEquivalentsPageState extends State<SettingsEquivalentsPage> {
                 );
               },
               itemCount: _units.length,
-              onReorder: (oldIndex, newIndex) {
-                if (newIndex > oldIndex) newIndex -= 1;
+              onReorderItem: (oldIndex, newIndex) {
                 setState(() {
                   final item = _units.removeAt(oldIndex);
                   _units.insert(newIndex, item);

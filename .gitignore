@@ -16,3 +16,6 @@ build/
 
 # iOS (若存在)
 **/Pods/
+.flutter-plugins-dependencies
+*.iml
+.idea/

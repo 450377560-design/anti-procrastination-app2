@@ -1,6 +1,5 @@
-import 'dart:ui' as ui;
-import 'package:flutter/material.dart';
-import 'package:flutter/rendering.dart';
+import 'package:material_ui/material_ui.dart';
+
 import '../settings/equivalents_store.dart';
 import '../settings/equivalents_model.dart';
 
@@ -63,20 +62,24 @@ class _EquivalentsCardState extends State<EquivalentsCard> {
     for (final u in _units) {
       if (u.minutes <= 0) continue;
       final n = (minutes / u.minutes).toStringAsFixed(1);
-      tiles.add(Row(
-        children: [
-          Text(u.emoji, style: const TextStyle(fontSize: 18)),
-          const SizedBox(width: 8),
-          Expanded(child: Text('${u.name} ≈ $n 个')),
-        ],
-      ));
+      tiles.add(
+        Row(
+          children: [
+            Text(u.emoji, style: const TextStyle(fontSize: 18)),
+            const SizedBox(width: 8),
+            Expanded(child: Text('${u.name} ≈ $n 个')),
+          ],
+        ),
+      );
     }
     if (tiles.isEmpty) return [];
     return [
       Padding(
         padding: const EdgeInsets.only(top: 8, bottom: 4),
-        child: Text('$label（${_fmt(minutes)}）',
-            style: const TextStyle(fontWeight: FontWeight.bold)),
+        child: Text(
+          '$label（${_fmt(minutes)}）',
+          style: const TextStyle(fontWeight: FontWeight.bold),
+        ),
       ),
       ...tiles,
     ];
@@ -93,8 +96,11 @@ class _EquivalentsCardState extends State<EquivalentsCard> {
               ? Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    Text(widget.title,
-                        style: Theme.of(context).textTheme.titleMedium),
+                    Text(
+                      widget.title,
+                      style: Theme.of(context).textTheme.titleMedium,
+                    ),
+                    if (widget.allMinutes == 0) const Text('完成专注后，在这里查看时间换算。'),
                     ..._rows('今日', widget.todayMinutes),
                     ..._rows('本周', widget.weekMinutes),
                     if (widget.monthMinutes != null)
@@ -106,7 +112,8 @@ class _EquivalentsCardState extends State<EquivalentsCard> {
               : Row(
                   children: const [
                     SizedBox(
-                      width: 18, height: 18,
+                      width: 18,
+                      height: 18,
                       child: CircularProgressIndicator(strokeWidth: 2),
                     ),
                     SizedBox(width: 8),

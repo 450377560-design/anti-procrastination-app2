@@ -1,492 +1,244 @@
 import 'dart:io';
 
-import 'package:collection/collection.dart';
-import 'package:flutter/cupertino.dart';
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:intl/intl.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:share_plus/share_plus.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 import '../db/dao_task.dart';
 import '../db/dao_template.dart';
-import '../focus_page.dart';
+import '../focus_widgets.dart';
 import '../models/task.dart';
-import '../notify/notification_service.dart';
+import '../models/project.dart';
 import '../utils/color_hash.dart';
+import '../widgets/plan_calendar.dart';
+import '../widgets/project_picker.dart';
+import '../notify/notification_service.dart';
 import 'task_note_page.dart';
+import 'plan_editor.dart';
 
 class TasksPage extends StatefulWidget {
-  const TasksPage({super.key});
+  const TasksPage({super.key, required this.onFocus});
+  final ValueChanged<Task> onFocus;
   @override
-  State<TasksPage> createState() => _TasksPageState();
+  State<TasksPage> createState() => TasksPageState();
 }
 
-class _TasksPageState extends State<TasksPage> {
-  String _date = DateFormat('yyyy-MM-dd').format(DateTime.now());
-  String _sort = 'priority'; // 'priority' | 'time'
-  final Set<int> _selected = {};
-
+class TasksPageState extends State<TasksPage> with WidgetsBindingObserver {
+  DateTime _day = DateUtils.dateOnly(DateTime.now());
+  DateTime _lastToday = DateUtils.dateOnly(DateTime.now());
+  String get _date => dayKey(_day);
+  String _sort = 'project';
+  static const views = {'project': '项目', 'time': '时间', 'priority': '优先级'};
+  final _collapsed = <String>{};
+  final _selected = <int>{};
+  final _scroll = ScrollController();
+  late Future<List<Task>> _pending;
+  late Future<void> _ready;
+  bool _saving = false;
   @override
   void initState() {
     super.initState();
-    NotificationService.init();
-    TemplateDao.seedDefaults(_date);
+    WidgetsBinding.instance.addObserver(this);
+    _ready = _seed();
+    _pending = _load();
   }
 
-  String _fmt(DateTime d) => DateFormat('yyyy-MM-dd').format(d);
-
-  Future<void> _pickDate() async {
-    final now = DateTime.tryParse(_date) ?? DateTime.now();
-    final picked = await showDatePicker(
-      context: context,
-      initialDate: now,
-      firstDate: DateTime(now.year - 3),
-      lastDate: DateTime(now.year + 3),
-    );
-    if (!mounted) return;
-    if (picked != null) setState(() => _date = _fmt(picked));
+  @override
+  void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    _scroll.dispose();
+    super.dispose();
   }
 
-  void _shiftDay(int delta) {
-    final d = DateTime.tryParse(_date) ?? DateTime.now();
-    setState(() => _date = _fmt(d.add(Duration(days: delta))));
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state != AppLifecycleState.resumed) return;
+    final day = DateUtils.dateOnly(DateTime.now());
+    if (day != _lastToday && _day == _lastToday) selectDate(day);
+    _lastToday = day;
   }
 
-  Future<void> _moveToTomorrow() async {
-    final n = await TaskDao.moveUnfinishedToTomorrow(_date);
-    if (!mounted) return;
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(content: Text('已将 $_date 的 $n 个未完成任务移到明天')),
-    );
-    setState(() {});
-  }
-
-  Future<void> _startTaskFocus(Task t) async {
-    final minutes = t.expectedMinutes ?? 25;
-    await Navigator.of(context).push(
-      MaterialPageRoute(builder: (_) => FocusPage(minutes: minutes, task: t)),
-    );
-    if (!mounted) return;
-    setState(() {});
-  }
-
-  /// 计算 start/end 的分钟差；若跨天（结束小于开始）则按 24h 回绕
-  int? _diffMinutes(String? start, String? end) {
-    if (start == null || end == null || start.isEmpty || end.isEmpty) return null;
-    final re = RegExp(r'^(\d{1,2}):(\d{2})$');
-    final ms = re.firstMatch(start);
-    final me = re.firstMatch(end);
-    if (ms == null || me == null) return null;
-    final s = int.parse(ms.group(1)!) * 60 + int.parse(ms.group(2)!);
-    final e = int.parse(me.group(1)!) * 60 + int.parse(me.group(2)!);
-    var d = e - s;
-    if (d <= 0) d += 24 * 60; // 允许跨天
-    return d;
-  }
-
-  // ========== 滚轮时间选择 ==========
-  Future<String?> _pickTimeWheel(String? initStr) async {
-    TimeOfDay init;
-    if (initStr != null && RegExp(r'^\d{1,2}:\d{2}$').hasMatch(initStr)) {
-      final p = initStr.split(':');
-      init = TimeOfDay(hour: int.parse(p[0]), minute: int.parse(p[1]));
-    } else {
-      init = TimeOfDay.now();
-    }
-    TimeOfDay temp = init;
-
-    return await showModalBottomSheet<String>(
-      context: context,
-      showDragHandle: true,
-      builder: (c) {
-        DateTime dtInit = DateTime(2000, 1, 1, init.hour, init.minute);
-        return SizedBox(
-          height: 260,
-          child: Column(
-            children: [
-              Expanded(
-                child: CupertinoDatePicker(
-                  mode: CupertinoDatePickerMode.time,
-                  initialDateTime: dtInit,
-                  use24hFormat: true,
-                  onDateTimeChanged: (dt) {
-                    temp = TimeOfDay.fromDateTime(dt);
-                  },
-                ),
-              ),
-              Row(
-                mainAxisAlignment: MainAxisAlignment.end,
-                children: [
-                  TextButton(onPressed: () => Navigator.pop(c), child: const Text('取消')),
-                  const SizedBox(width: 8),
-                  FilledButton(
-                    onPressed: () {
-                      final hh = temp.hour.toString().padLeft(2, '0');
-                      final mm = temp.minute.toString().padLeft(2, '0');
-                      Navigator.pop(c, '$hh:$mm');
-                    },
-                    child: const Text('确定'),
-                  ),
-                  const SizedBox(width: 12),
-                ],
-              ),
-              const SizedBox(height: 6),
-            ],
-          ),
-        );
-      },
-    );
-  }
-
-  Future<void> _editTask([Task? t]) async {
-    final ctrlTitle = TextEditingController(text: t?.title ?? '');
-    final ctrlDesc = TextEditingController(text: t?.description ?? '');
-    final ctrlStart = TextEditingController(text: t?.startTime ?? '');
-    final ctrlEnd = TextEditingController(text: t?.endTime ?? '');
-    final ctrlExp = TextEditingController(text: (t?.expectedMinutes ?? 25).toString());
-    final ctrlLabels = TextEditingController(text: t?.labels ?? '');
-    final ctrlProject = TextEditingController(text: t?.project ?? '');
-    final ctrlEstPomos = TextEditingController(text: (t?.estimatePomos ?? '').toString());
-    int priority = t?.priority ?? 2;
-
-    // 方便更新对话框内部 UI
-    bool dialogMounted = true;
-
-    Future<void> applyTemplate() async {
-      final list = await TemplateDao.list();
-      if (!mounted || !dialogMounted) return;
-      final id = await showModalBottomSheet<int>(
-        context: context,
-        showDragHandle: true,
-        builder: (c) => SafeArea(
-          child: ListView(
-            children: list
-                .map(
-                  (e) => ListTile(
-                    title: Text(e['name'] as String),
-                    onTap: () => Navigator.pop(c, e['id'] as int),
-                    trailing: IconButton(
-                      icon: const Icon(Icons.delete_outline),
-                      onPressed: () async {
-                        await TemplateDao.delete(e['id'] as int);
-                        if (context.mounted) Navigator.pop(c);
-                      },
-                    ),
-                  ),
-                )
-                .toList(),
-          ),
-        ),
-      );
-      if (!mounted || !dialogMounted) return;
-      if (id != null) {
-        final tmp = await TemplateDao.apply(id, _date);
-        ctrlTitle.text = tmp.title;
-        ctrlDesc.text = tmp.description ?? '';
-        priority = tmp.priority;
-        ctrlStart.text = tmp.startTime ?? '';
-        ctrlEnd.text = tmp.endTime ?? '';
-        // 自动回填预计分钟
-        final auto = _diffMinutes(ctrlStart.text, ctrlEnd.text);
-        if (auto != null) ctrlExp.text = auto.toString();
-
-        ctrlLabels.text = tmp.labels ?? '';
-        ctrlProject.text = tmp.project ?? '';
-        ctrlEstPomos.text = (tmp.estimatePomos ?? '').toString();
-      }
-    }
-
-    final ok = await showDialog<bool>(
-      context: context,
-      builder: (c) {
-        return StatefulBuilder(builder: (c2, setD) {
-          return WillPopScope(
-            onWillPop: () async {
-              dialogMounted = false;
-              return true;
-            },
-            child: AlertDialog(
-              title: Text(t == null ? '新建任务' : '编辑任务'),
-              content: SingleChildScrollView(
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    // 快速模板按钮行
-                    Wrap(
-                      spacing: 8,
-                      runSpacing: 8,
-                      children: [
-                        OutlinedButton(
-                          onPressed: () {
-                            ctrlTitle.text = '深度工作块';
-                            ctrlExp.text = '50';
-                            priority = 1;
-                            ctrlLabels.text = '专注';
-                            ctrlProject.text = '工作';
-                            ctrlEstPomos.text = '2';
-                          },
-                          child: const Text('深度工作 50'),
-                        ),
-                        OutlinedButton(
-                          onPressed: () {
-                            ctrlTitle.text = '晨间规划';
-                            ctrlExp.text = '10';
-                            priority = 2;
-                            ctrlLabels.text = '规划';
-                            ctrlProject.text = '日常';
-                          },
-                          child: const Text('晨间规划 10'),
-                        ),
-                        OutlinedButton(
-                          onPressed: () {
-                            ctrlTitle.text = '阅读';
-                            ctrlExp.text = '20';
-                            priority = 2;
-                            ctrlLabels.text = '学习';
-                            ctrlProject.text = '自我提升';
-                          },
-                          child: const Text('阅读 20'),
-                        ),
-                      ],
-                    ),
-                    const SizedBox(height: 8),
-                    TextField(controller: ctrlTitle, decoration: const InputDecoration(labelText: '标题')),
-                    TextField(controller: ctrlDesc, decoration: const InputDecoration(labelText: '描述')),
-                    Row(
-                      children: [
-                        const Text('优先级：'),
-                        const SizedBox(width: 8),
-                        DropdownButton<int>(
-                          value: priority,
-                          items: const [
-                            DropdownMenuItem(value: 1, child: Text('P1')),
-                            DropdownMenuItem(value: 2, child: Text('P2')),
-                            DropdownMenuItem(value: 3, child: Text('P3')),
-                          ],
-                          onChanged: (v) => setD(() => priority = v ?? 2),
-                        ),
-                      ],
-                    ),
-                    // ======= 滚轮选择时间（自动计算预计分钟） =======
-                    Row(
-                      children: [
-                        Expanded(
-                          child: GestureDetector(
-                            onTap: () async {
-                              final v = await _pickTimeWheel(ctrlStart.text);
-                              if (v != null) {
-                                setD(() => ctrlStart.text = v);
-                                final m = _diffMinutes(ctrlStart.text, ctrlEnd.text);
-                                if (m != null) setD(() => ctrlExp.text = m.toString());
-                              }
-                            },
-                            child: AbsorbPointer(
-                              child: TextField(
-                                controller: ctrlStart,
-                                readOnly: true,
-                                decoration: const InputDecoration(
-                                  labelText: '开始',
-                                  suffixIcon: Icon(Icons.access_time),
-                                ),
-                              ),
-                            ),
-                          ),
-                        ),
-                        const SizedBox(width: 8),
-                        Expanded(
-                          child: GestureDetector(
-                            onTap: () async {
-                              final v = await _pickTimeWheel(ctrlEnd.text);
-                              if (v != null) {
-                                setD(() => ctrlEnd.text = v);
-                                final m = _diffMinutes(ctrlStart.text, ctrlEnd.text);
-                                if (m != null) setD(() => ctrlExp.text = m.toString());
-                              }
-                            },
-                            child: AbsorbPointer(
-                              child: TextField(
-                                controller: ctrlEnd,
-                                readOnly: true,
-                                decoration: const InputDecoration(
-                                  labelText: '结束',
-                                  suffixIcon: Icon(Icons.access_time),
-                                ),
-                              ),
-                            ),
-                          ),
-                        ),
-                      ],
-                    ),
-                    Row(
-                      children: [
-                        Expanded(
-                          child: TextField(
-                            controller: ctrlExp,
-                            readOnly: true, // ← 只读：由时间自动计算
-                            decoration: const InputDecoration(labelText: '预计分钟（自动）'),
-                            keyboardType: TextInputType.number,
-                          ),
-                        ),
-                        const SizedBox(width: 8),
-                        Expanded(
-                          child: TextField(
-                            controller: ctrlProject,
-                            decoration: const InputDecoration(labelText: '项目'),
-                          ),
-                        ),
-                      ],
-                    ),
-                    TextField(controller: ctrlLabels, decoration: const InputDecoration(labelText: '标签(逗号分隔)')),
-                    const SizedBox(height: 8),
-                    TextField(
-                      controller: ctrlEstPomos,
-                      decoration: const InputDecoration(labelText: '预计番茄数(可选)'),
-                      keyboardType: TextInputType.number,
-                    ),
-                    const SizedBox(height: 8),
-                    Row(
-                      children: [
-                        OutlinedButton(onPressed: applyTemplate, child: const Text('更多模板')),
-                        const SizedBox(width: 8),
-                        OutlinedButton(
-                          onPressed: () async {
-                            final nameCtrl = TextEditingController(
-                              text: ctrlTitle.text.isEmpty ? '我的模板' : ctrlTitle.text,
-                            );
-                            final ok = await showDialog<bool>(
-                              context: context,
-                              builder: (c2) => AlertDialog(
-                                title: const Text('保存为模板'),
-                                content: TextField(
-                                  controller: nameCtrl,
-                                  decoration: const InputDecoration(labelText: '模板名'),
-                                ),
-                                actions: [
-                                  TextButton(onPressed: () => Navigator.pop(c2, false), child: const Text('取消')),
-                                  FilledButton(onPressed: () => Navigator.pop(c2, true), child: const Text('保存')),
-                                ],
-                              ),
-                            );
-                            if (!mounted || !dialogMounted) return;
-                            if (ok == true) {
-                              final tmpTask = Task(
-                                title: ctrlTitle.text,
-                                description: ctrlDesc.text.isEmpty ? null : ctrlDesc.text,
-                                priority: priority,
-                                startTime: ctrlStart.text.isEmpty ? null : ctrlStart.text,
-                                endTime: ctrlEnd.text.isEmpty ? null : ctrlEnd.text,
-                                expectedMinutes: _diffMinutes(ctrlStart.text, ctrlEnd.text),
-                                labels: ctrlLabels.text.isEmpty ? null : ctrlLabels.text,
-                                project: ctrlProject.text.isEmpty ? null : ctrlProject.text,
-                                date: _date,
-                                estimatePomos: int.tryParse(ctrlEstPomos.text),
-                              );
-                              await TemplateDao.saveTemplate(nameCtrl.text, tmpTask);
-                              if (!mounted) return;
-                              ScaffoldMessenger.of(context)
-                                  .showSnackBar(const SnackBar(content: Text('已保存为模板')));
-                            }
-                          },
-                          child: const Text('保存为模板'),
-                        ),
-                      ],
-                    ),
-                  ],
-                ),
-              ),
-              actions: [
-                TextButton(onPressed: () => Navigator.pop(c, false), child: const Text('取消')),
-                FilledButton(onPressed: () => Navigator.pop(c, true), child: const Text('保存')),
-              ],
-            ),
-          );
-        });
-      },
-    );
-
-    if (!mounted) return;
-    if (ok == true) {
-      // 兜底：保存前再根据时间计算一次预计分钟
-      final expected = _diffMinutes(ctrlStart.text, ctrlEnd.text);
-
-      final task = Task(
-        id: t?.id,
-        title: ctrlTitle.text,
-        description: ctrlDesc.text.isEmpty ? null : ctrlDesc.text,
-        priority: priority,
-        startTime: ctrlStart.text.isEmpty ? null : ctrlStart.text,
-        endTime: ctrlEnd.text.isEmpty ? null : ctrlEnd.text,
-        expectedMinutes: expected,
-        labels: ctrlLabels.text.isEmpty ? null : ctrlLabels.text,
-        project: ctrlProject.text.isEmpty ? null : ctrlProject.text,
-        date: _date,
-        done: t?.done ?? false,
-        estimatePomos: int.tryParse(ctrlEstPomos.text),
-        actualPomos: t?.actualPomos ?? 0,
-        note: t?.note,
-      );
-
-      if (t == null) {
-        final id = await TaskDao.insert(task);
-        task.id = id;
-        if (task.id != null) {
-          await NotificationService.scheduleTaskReminder(task);
-        }
-      } else {
-        await TaskDao.update(task);
-        if (task.id != null) {
-          await NotificationService.cancelTaskReminder(task.id!);
-          await NotificationService.scheduleTaskReminder(task);
-        }
-      }
-      if (!mounted) return;
-      setState(() {});
+  Future<void> _seed() async {
+    final prefs = await SharedPreferences.getInstance();
+    final mode = prefs.getString('plan.view');
+    if (mode != null && views.containsKey(mode)) _sort = mode;
+    if (prefs.getBool('templatesSeeded') != true) {
+      await TemplateDao.seedDefaults(_date);
+      await prefs.setBool('templatesSeeded', true);
     }
   }
 
-  Future<void> _batchSetDone(bool done) async {
-    await TaskDao.setDoneMany(_selected.toList(), done);
-    if (done) {
-      for (final id in _selected) {
-        await NotificationService.cancelTaskReminder(id);
-      }
-    }
-    setState(() => _selected.clear());
+  Future<List<Task>> _load() async {
+    await _ready;
+    return TaskDao.listByDate(
+      _date,
+      sort: _sort == 'priority' ? 'priority' : 'time',
+    );
   }
 
-  Future<void> _batchDelete() async {
-    final ok = await showDialog<bool>(
-      context: context,
-      builder: (c) => AlertDialog(
-        title: const Text('删除所选任务？'),
-        content: Text('共 ${_selected.length} 个任务将被删除，不可恢复。'),
-        actions: [
-          TextButton(onPressed: () => Navigator.pop(c, false), child: const Text('取消')),
-          FilledButton(onPressed: () => Navigator.pop(c, true), child: const Text('删除')),
-        ],
+  void refresh() {
+    if (mounted)
+      setState(() {
+        _pending = _load();
+      });
+  }
+
+  void selectDate(DateTime date) {
+    if (date.year < 2000 || date.year > 2100) return;
+    _selected.clear();
+    _collapsed.clear();
+    _day = DateUtils.dateOnly(date);
+    if (_scroll.hasClients) _scroll.jumpTo(0);
+    refresh();
+  }
+
+  void _message(String text) {
+    if (mounted)
+      ScaffoldMessenger.of(context)
+        ..hideCurrentSnackBar()
+        ..showSnackBar(SnackBar(content: Text(text)));
+  }
+
+  Future<void> _edit([Task? t, String? project]) async {
+    final result = await Navigator.push<(Task, bool)>(
+      context,
+      MaterialPageRoute(
+        builder: (_) =>
+            PlanEditor(task: t, date: _date, initialProject: project),
       ),
     );
-    if (!mounted) return;
-    if (ok == true) {
-      await TaskDao.deleteMany(_selected.toList());
-      for (final id in _selected) {
-        await NotificationService.cancelTaskReminder(id);
+    if (!mounted || result == null) return;
+    final (task, template) = result;
+    await _write(() async {
+      if (task.id == null) {
+        task.id = await TaskDao.insert(task);
+      } else {
+        await TaskDao.update(task);
       }
-      setState(() => _selected.clear());
+      if (task.date != _date) _collapsed.clear();
+      _collapsed.remove(projectKey(task.project));
+      _day = DateTime.parse(task.date);
+      if (template) await TemplateDao.saveTemplate(task.title, task);
+      return [task];
+    });
+  }
+
+  Future<void> _write(
+    Future<List<Task>> Function() change, {
+    bool remove = false,
+  }) async {
+    if (_saving) {
+      _message('正在保存上一项更改，请稍后再试。');
+      return;
+    }
+    setState(() => _saving = true);
+    try {
+      final changed = await change();
+      _selected.clear();
+      refresh();
+      try {
+        bool ok = true;
+        for (final t in changed) {
+          if (!await NotificationService.update(t, remove: remove)) ok = false;
+        }
+        if (!ok) _message('计划已保存，请在系统设置中开启通知。');
+      } catch (_) {
+        _message('计划已保存，但系统提醒未能更新。');
+      }
+    } catch (_) {
+      _message('更改未能全部保存，请检查后重试。');
+      refresh();
+    } finally {
+      if (mounted) setState(() => _saving = false);
     }
   }
 
-  Future<void> _openNote(Task t) async {
-    final updated = await Navigator.of(context).push<String?>(
+  Future<void> _pick() async {
+    final date = await showPlanCalendar(context, _day);
+    if (mounted && date != null) selectDate(date);
+  }
+
+  Future<void> _changeView(String mode) async {
+    if (_sort == mode) return;
+    _sort = mode;
+    refresh();
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setString('plan.view', mode);
+  }
+
+  Future<void> _assign(List<Task> chosen) async {
+    final name = await chooseProject(context, count: chosen.length);
+    if (name == null || !mounted || _saving) return;
+    setState(() => _saving = true);
+    try {
+      await TaskDao.assignProject([for (final task in chosen) task.id!], name);
+      _collapsed.remove(projectKey(name));
+      _selected.clear();
+      refresh();
+      _message('已将 ${chosen.length} 项计划移至「${name.isEmpty ? "未分组" : name}」');
+    } catch (_) {
+      _message('项目未能更改，请重试。');
+    } finally {
+      if (mounted) setState(() => _saving = false);
+    }
+  }
+
+  Future<void> _move(List<Task> list) async {
+    final items = list.where((t) => !t.done).toList();
+    final next = DateTime(_day.year, _day.month, _day.day + 1);
+    if (next.year > 2100) {
+      _message('日期超出可选范围');
+      return;
+    }
+    if (items.isEmpty) {
+      _message('当天没有未完成的计划');
+      return;
+    }
+    if (!await confirm(
+          context,
+          '把 ${items.length} 项未完成计划移至${dateLabel(next)}？',
+          '移至次日',
+        ) ||
+        !mounted)
+      return;
+    await _write(() async {
+      await TaskDao.moveUnfinishedToTomorrow(items.first.date);
+      _collapsed.clear();
+      _day = next;
+      for (final t in items) {
+        t.date = dayKey(next);
+      }
+      return items;
+    });
+  }
+
+  Future<void> _setDone(List<Task> list, bool done) => _write(() async {
+    await TaskDao.setDoneMany(list.map((e) => e.id!).toList(), done);
+    for (final t in list) {
+      t.done = done;
+    }
+    return list;
+  });
+  Future<void> _delete(List<Task> items) async {
+    if (!await confirm(context, '删除 ${items.length} 项计划及对应笔记？', '删除') ||
+        !mounted)
+      return;
+    await _write(() async {
+      await TaskDao.deleteMany(items.map((e) => e.id!).toList());
+      return items;
+    }, remove: true);
+  }
+
+  Future<void> _note(Task t) async {
+    final value = await Navigator.push<String>(
+      context,
       MaterialPageRoute(builder: (_) => TaskNotePage(task: t)),
     );
-    if (!mounted) return;
-    if (updated != null) {
-      t.note = updated;
-      await TaskDao.update(t);
-      if (!mounted) return;
-      setState(() {});
-    }
+    if (!mounted || value == null) return;
+    await TaskDao.saveNote(t.id!, value);
+    refresh();
   }
 
   Future<void> _exportDialog() async {
@@ -520,268 +272,650 @@ class _TasksPageState extends State<TasksPage> {
       to = DateTime(now.year, now.month + 1, 0); // 本月最后一天
     } else {
       final days = int.parse(choice);
-      from = DateTime(now.year, now.month, now.day).subtract(Duration(days: days - 1));
+      from = DateTime(
+        now.year,
+        now.month,
+        now.day,
+      ).subtract(Duration(days: days - 1));
       to = DateTime(now.year, now.month, now.day);
     }
 
     final tasks = await TaskDao.completedInRange(from, to);
+    if (tasks.isEmpty) {
+      _message('所选时段内还没有已完成的计划');
+      return;
+    }
+    String cell(String? text) =>
+        (text ?? '').replaceAll('|', r'\|').replaceAll('\n', '<br/>');
     final buf = StringBuffer()
       ..writeln('# 已完成任务导出')
-      ..writeln('时间范围：${DateFormat('yyyy-MM-dd').format(from)} ~ ${DateFormat('yyyy-MM-dd').format(to)}')
+      ..writeln(
+        '时间范围：${DateFormat('yyyy-MM-dd').format(from)} ~ ${DateFormat('yyyy-MM-dd').format(to)}',
+      )
       ..writeln()
       ..writeln('| 日期 | 标题 | 项目 | 时段 | 笔记 |')
       ..writeln('|---|---|---|---|---|');
 
     for (final t in tasks) {
-      final slot =
-          (t.startTime != null || t.endTime != null) ? '${t.startTime ?? "--"}-${t.endTime ?? "--"}' : '';
-      final note = (t.note ?? '').replaceAll('\n', '<br/>');
-      buf.writeln('| ${t.date} | ${t.title} | ${t.project ?? ""} | $slot | ${note.isEmpty ? "" : note} |');
+      final slot = (t.startTime != null || t.endTime != null)
+          ? '${t.startTime ?? "--"}-${t.endTime ?? "--"}'
+          : '';
+      final note = cell(t.note);
+      buf.writeln(
+        '| ${t.date} | ${cell(t.title)} | ${cell(t.project)} | $slot | ${note.isEmpty ? "" : note} |',
+      );
     }
 
     final dir = await getTemporaryDirectory();
-    final file = File('${dir.path}/tasks_export_${DateFormat('yyyyMMdd_HHmm').format(DateTime.now())}.md');
+    final file = File(
+      '${dir.path}/tasks_export_${DateFormat('yyyyMMdd_HHmm').format(DateTime.now())}.md',
+    );
     await file.writeAsString(buf.toString());
 
-    await Share.shareXFiles([XFile(file.path)], text: '完成任务导出');
+    await SharePlus.instance.share(
+      ShareParams(files: [XFile(file.path)], text: '完成任务导出'),
+    );
   }
 
+  void _toggle(Task t) => setState(() {
+    if (!_selected.add(t.id!)) _selected.remove(t.id);
+  });
   @override
   Widget build(BuildContext context) {
+    final now = DateTime.now();
+    final tomorrow = DateTime(now.year, now.month, now.day + 1);
+    final multi = _selected.isNotEmpty;
     return FutureBuilder<List<Task>>(
-      future: TaskDao.listByDate(_date, sort: _sort),
-      builder: (context, snap) {
-        final list = snap.data ?? <Task>[];
-        final groups = groupBy(list, (Task t) => (t.project?.isNotEmpty == true) ? t.project! : '未分组');
-        final d = DateTime.tryParse(_date) ?? DateTime.now();
-        final dayStr = DateFormat('yyyy-MM-dd (EEE)', 'zh_CN').format(d);
-
+      future: _pending,
+      builder: (c, snap) {
+        final ready = snap.connectionState == ConnectionState.done;
+        final list =
+            snap.data?.where((t) => t.date == _date).toList() ?? <Task>[];
+        final chosen = list.where((t) => _selected.contains(t.id)).toList();
+        final count = list.where((t) => t.done).length;
+        final remaining = list
+            .where((t) => !t.done)
+            .fold(0, (n, t) => n + (t.expectedMinutes ?? 0));
         return Scaffold(
           appBar: AppBar(
-            title: const FittedBox(
-              fit: BoxFit.scaleDown,
-              child: Text('任务清单'),
+            leading: multi
+                ? IconButton(
+                    tooltip: '退出多选',
+                    onPressed: () => setState(_selected.clear),
+                    icon: const Icon(Icons.close),
+                  )
+                : null,
+            title: Text(
+              multi ? '已选 ${_selected.length}' : '我的计划',
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
             ),
-            actions: _selected.isEmpty
+            actions: multi
                 ? [
                     IconButton(
-                      onPressed: _exportDialog,
-                      icon: const Icon(Icons.ios_share),
-                      tooltip: '导出已完成任务',
+                      tooltip: '移至项目',
+                      onPressed: chosen.isEmpty ? null : () => _assign(chosen),
+                      icon: const Icon(Icons.drive_file_move_outline),
+                    ),
+                    IconButton(
+                      tooltip: '标记完成',
+                      onPressed: chosen.isEmpty
+                          ? null
+                          : () => _setDone(chosen, true),
+                      icon: const Icon(Icons.check_circle_outline),
                     ),
                     PopupMenuButton<String>(
-                      onSelected: (v) => setState(() => _sort = v),
+                      tooltip: '更多操作',
                       itemBuilder: (_) => const [
-                        PopupMenuItem(value: 'priority', child: Text('按优先级')),
-                        PopupMenuItem(value: 'time', child: Text('按时间段')),
+                        PopupMenuItem(value: 'undo', child: Text('恢复待办')),
+                        PopupMenuItem(value: 'delete', child: Text('删除所选')),
                       ],
+                      onSelected: (v) => v == 'undo'
+                          ? _setDone(chosen, false)
+                          : _delete(chosen),
                     ),
                   ]
                 : [
-                    IconButton(
-                        onPressed: () => _batchSetDone(true),
-                        icon: const Icon(Icons.check_circle_outline)),
-                    IconButton(
-                        onPressed: () => _batchSetDone(false),
-                        icon: const Icon(Icons.radio_button_unchecked)),
-                    IconButton(onPressed: _batchDelete, icon: const Icon(Icons.delete_outline)),
+                    if ((ready || snap.hasData) && !snap.hasError)
+                      FilledButton.icon(
+                        style: FilledButton.styleFrom(
+                          minimumSize: const Size(0, 42),
+                          padding: const EdgeInsets.symmetric(horizontal: 12),
+                          textStyle: const TextStyle(
+                            fontFamily: 'Roboto',
+                            fontSize: 14,
+                            fontWeight: FontWeight.bold,
+                          ),
+                        ),
+                        onPressed: _saving ? null : () => _edit(),
+                        icon: const Icon(Icons.add, size: 20),
+                        label: const Text('新建计划'),
+                      ),
+                    PopupMenuButton<String>(
+                      tooltip: '计划选项',
+                      onSelected: (v) {
+                        if (v == 'move') {
+                          _move(list);
+                        } else if (v == 'export') {
+                          _exportDialog();
+                        }
+                      },
+                      itemBuilder: (_) => [
+                        const PopupMenuItem(
+                          value: 'move',
+                          child: Text('未完成移至次日'),
+                        ),
+                        const PopupMenuItem(
+                          value: 'export',
+                          child: Text('导出已完成任务'),
+                        ),
+                      ],
+                    ),
                   ],
           ),
-          floatingActionButton: _selected.isEmpty
-              ? FloatingActionButton(onPressed: () => _editTask(), child: const Icon(Icons.add))
-              : null,
-          body: ListView(
-            children: [
-              // 顶部日期导航行：横向可滚动，避免溢出
-              Padding(
-                padding: const EdgeInsets.fromLTRB(12, 12, 12, 8),
-                child: SingleChildScrollView(
-                  scrollDirection: Axis.horizontal,
-                  child: Row(
-                    children: [
-                      IconButton(onPressed: () => _shiftDay(-1), icon: const Icon(Icons.chevron_left)),
-                      ConstrainedBox(
-                        constraints: const BoxConstraints(maxWidth: 220),
-                        child: FittedBox(
-                          fit: BoxFit.scaleDown,
-                          alignment: Alignment.centerLeft,
-                          child: Text(dayStr, style: const TextStyle(fontWeight: FontWeight.bold)),
+          body: snap.hasError
+              ? Center(
+                  child: FilledButton(
+                    onPressed: () {
+                      _ready = _seed();
+                      refresh();
+                    },
+                    child: const Text('计划加载失败，点击重试'),
+                  ),
+                )
+              : ListView(
+                  controller: _scroll,
+                  padding: const EdgeInsets.fromLTRB(14, 2, 14, 28),
+                  children: [
+                    Wrap(
+                      spacing: 7,
+                      children: [
+                        for (final d in [now, tomorrow])
+                          ChoiceChip(
+                            showCheckmark: false,
+                            label: Text(d == now ? '今天' : '明天'),
+                            selected: DateUtils.isSameDay(d, _day),
+                            onSelected: (_) => selectDate(d),
+                          ),
+                        ActionChip(
+                          avatar: const Icon(
+                            Icons.calendar_month_outlined,
+                            size: 19,
+                          ),
+                          label: const Text('月历'),
+                          tooltip: '选择日期',
+                          onPressed: _pick,
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 6),
+                    Container(
+                      clipBehavior: Clip.antiAlias,
+                      decoration: BoxDecoration(
+                        color: tint,
+                        borderRadius: BorderRadius.circular(22),
+                      ),
+                      child: Stack(
+                        children: [
+                          const Positioned.fill(
+                            child: Image(
+                              image: AssetImage('assets/lake.png'),
+                              fit: BoxFit.cover,
+                              alignment: Alignment(0, .55),
+                              excludeFromSemantics: true,
+                            ),
+                          ),
+                          Positioned.fill(
+                            child: DecoratedBox(
+                              decoration: BoxDecoration(
+                                gradient: LinearGradient(
+                                  colors: [
+                                    const Color(0xffe2f3ec),
+                                    const Color(0xffe2f3ec)
+                                        .withValues(alpha: .93),
+                                    const Color(0xffe2f3ec)
+                                        .withValues(alpha: .08),
+                                  ],
+                                  stops: const [0, .47, 1],
+                                ),
+                              ),
+                            ),
+                          ),
+                          Padding(
+                            padding: const EdgeInsets.fromLTRB(16, 6, 10, 12),
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Material(
+                                  color: Colors.transparent,
+                                  child: Row(
+                                    children: [
+                                      Expanded(
+                                        child: InkWell(
+                                          onTap: _pick,
+                                          child: Text(
+                                            dateLabel(_day),
+                                            style: const TextStyle(
+                                              fontSize: 19,
+                                              fontWeight: FontWeight.bold,
+                                            ),
+                                          ),
+                                        ),
+                                      ),
+                                      for (final i in [-1, 1])
+                                        IconButton.filledTonal(
+                                          tooltip: i < 0 ? '前一天' : '后一天',
+                                          icon: Icon(
+                                            i < 0
+                                                ? Icons.chevron_left
+                                                : Icons.chevron_right,
+                                          ),
+                                          onPressed: () => selectDate(
+                                            DateTime(
+                                              _day.year,
+                                              _day.month,
+                                              _day.day + i,
+                                            ),
+                                          ),
+                                        ),
+                                    ],
+                                  ),
+                                ),
+                                Text(
+                                  !ready && !snap.hasData
+                                      ? '读取中…'
+                                      : list.isEmpty
+                                      ? '还没有计划'
+                                      : '已完成 $count   ·   未完成 ${list.length - count}',
+                                  style: const TextStyle(
+                                    fontWeight: FontWeight.bold,
+                                    fontSize: 16,
+                                  ),
+                                ),
+                                const SizedBox(height: 8),
+                                FractionallySizedBox(
+                                  widthFactor: .52,
+                                  child: LinearProgressIndicator(
+                                    value: list.isEmpty
+                                        ? 0
+                                        : count / list.length,
+                                    minHeight: 6,
+                                    borderRadius: BorderRadius.circular(5),
+                                    backgroundColor: Colors.white,
+                                  ),
+                                ),
+                                const SizedBox(height: 7),
+                                Text(
+                                  list.isEmpty
+                                      ? '从一件小事开始'
+                                      : count == list.length
+                                      ? '全部完成'
+                                      : remaining == 0
+                                      ? '尚未设置预计用时'
+                                      : '待办预计 $remaining 分钟',
+                                  style: const TextStyle(
+                                    fontSize: 13,
+                                    color: ink,
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                    if (list.isEmpty && ready)
+                      Padding(
+                        padding: const EdgeInsets.symmetric(vertical: 36),
+                        child: Column(
+                          children: [
+                            const Icon(
+                              Icons.playlist_add_check_circle_outlined,
+                              size: 44,
+                              color: teal,
+                            ),
+                            const SizedBox(height: 12),
+                            const Text(
+                              '这一天想做什么？',
+                              style: TextStyle(
+                                fontWeight: FontWeight.w600,
+                                fontSize: 19,
+                              ),
+                            ),
+                            const SizedBox(height: 8),
+                            const Text(
+                              '点「新建计划」写下任务，也可以套用模板。',
+                              textAlign: TextAlign.center,
+                              style: TextStyle(color: muted),
+                            ),
+                            TextButton.icon(
+                              onPressed: () => _edit(),
+                              icon: const Icon(
+                                Icons.dashboard_customize_outlined,
+                              ),
+                              label: const Text('从模板开始'),
+                            ),
+                          ],
                         ),
                       ),
-                      IconButton(onPressed: _pickDate, icon: const Icon(Icons.event)),
-                      IconButton(onPressed: () => _shiftDay(1), icon: const Icon(Icons.chevron_right)),
-                      const SizedBox(width: 8),
-                      OutlinedButton.icon(
-                        onPressed: _moveToTomorrow,
-                        icon: const Icon(Icons.redo, size: 18),
-                        label: const Text('未完成移到明天'),
+                    if (list.isNotEmpty) ...[
+                      Container(
+                        margin: const EdgeInsets.symmetric(vertical: 12),
+                        padding: const EdgeInsets.all(3),
+                        decoration: BoxDecoration(
+                          color: const Color(0xffe6eeec),
+                          borderRadius: BorderRadius.circular(15),
+                        ),
+                        child: Row(
+                          children: [
+                            for (final view in views.entries)
+                              Expanded(
+                                child: Semantics(
+                                  selected: view.key == _sort,
+                                  button: true,
+                                  child: Material(
+                                    borderRadius: BorderRadius.circular(12),
+                                    color: view.key == _sort
+                                        ? Colors.white
+                                        : Colors.transparent,
+                                    child: InkWell(
+                                      borderRadius: BorderRadius.circular(12),
+                                      onTap: () => _changeView(view.key),
+                                      child: Padding(
+                                        padding: const EdgeInsets.symmetric(
+                                          vertical: 9,
+                                        ),
+                                        child: Text(
+                                          view.value,
+                                          textAlign: TextAlign.center,
+                                          style: TextStyle(
+                                            fontSize: 14,
+                                            fontWeight: FontWeight.bold,
+                                            color: view.key == _sort
+                                                ? teal
+                                                : muted,
+                                          ),
+                                        ),
+                                      ),
+                                    ),
+                                  ),
+                                ),
+                              ),
+                          ],
+                        ),
                       ),
+                      if (_sort == 'project')
+                        for (final group in ProjectGroup.collect(list))
+                          _section(group, multi)
+                      else
+                        for (final task in list)
+                          Padding(
+                            padding: const EdgeInsets.only(bottom: 10),
+                            child: Material(
+                              color: Colors.white,
+                              borderRadius: BorderRadius.circular(16),
+                              clipBehavior: Clip.antiAlias,
+                              child: _tile(
+                                task,
+                                multi,
+                                ProjectTheme.color(
+                                  context,
+                                  projectName(task.project),
+                                ),
+                              ),
+                            ),
+                          ),
+                      if (!multi)
+                        const Text(
+                          '点按编辑，长按多选或移动到其他项目',
+                          textAlign: TextAlign.center,
+                          style: TextStyle(fontSize: 13, color: muted),
+                        ),
                     ],
-                  ),
-                ),
-              ),
-
-              // 各分组任务（卡片 + 柔和背景）
-              ...groups.entries.map((e) {
-                final title = e.key;
-                final items = e.value;
-                return Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Padding(
-                      padding: const EdgeInsets.fromLTRB(16, 8, 16, 8),
-                      child: Text(title, style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 16)),
-                    ),
-                    ...items.map(_buildTile),
-                    const SizedBox(height: 8),
                   ],
-                );
-              }),
-            ],
-          ),
+                ),
         );
       },
     );
   }
 
-
-  Widget _buildTile(Task t) {
-    final sel = _selected.contains(t.id);
-    final labels = (t.labels ?? '').split(',').map((e) => e.trim()).where((e) => e.isNotEmpty).toList();
-    final priColor = [null, Colors.red, Colors.orange, Colors.blue][t.priority];
-    final baseColor = colorFromString(t.project ?? t.title);
-    final bg = baseColor.withValues(alpha: .06);
-    final border = baseColor.withValues(alpha: .20);
-
-    // 预计分钟：优先用保存的值；没有则按开始/结束时间自动计算
-    final expMinutes = t.expectedMinutes ?? _diffMinutes(t.startTime, t.endTime);
-
-    // 统一样式的小徽签
-    Widget infoChip(IconData icon, String text) {
-      return Container(
-        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
-        decoration: BoxDecoration(
-          border: Border.all(color: border),
-          borderRadius: BorderRadius.circular(10),
-          color: Colors.white.withValues(alpha: .65),
+  Widget _section(ProjectGroup group, bool multi) {
+    final accent = ProjectTheme.color(context, group.name);
+    final folded = !multi && _collapsed.contains(group.key);
+    final done = group.completed;
+    final minutes = group.remaining;
+    final progress = '$done/${group.tasks.length} 已完成';
+    return Padding(
+      key: ValueKey('group-${group.key}'),
+      padding: const EdgeInsets.only(bottom: 14),
+      child: Material(
+        color: Colors.white,
+        clipBehavior: Clip.antiAlias,
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(18),
+          side: BorderSide(color: accent.withValues(alpha: .18)),
         ),
-        child: Row(
-          mainAxisSize: MainAxisSize.min,
+        child: Column(
           children: [
-            Icon(icon, size: 14),
-            const SizedBox(width: 4),
-            Text(text, style: const TextStyle(letterSpacing: 0.5)),
+            Ink(
+              color: accent.withValues(alpha: .095),
+              child: Row(
+                children: [
+                  Expanded(
+                    child: InkWell(
+                      onTap: multi
+                          ? null
+                          : () => setState(() {
+                              if (folded) {
+                                _collapsed.remove(group.key);
+                              } else {
+                                _collapsed.add(group.key);
+                              }
+                            }),
+                      child: Padding(
+                        padding: const EdgeInsets.symmetric(
+                          vertical: 9,
+                          horizontal: 10,
+                        ),
+                        child: Row(
+                          children: [
+                            Icon(
+                              folded ? Icons.chevron_right : Icons.expand_more,
+                              color: accent,
+                              size: 20,
+                            ),
+                            const SizedBox(width: 6),
+                            Expanded(
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  Text(
+                                    group.label,
+                                    style: TextStyle(
+                                      color: accent,
+                                      fontWeight: FontWeight.bold,
+                                      fontSize: 16,
+                                    ),
+                                  ),
+                                  Text(
+                                    minutes > 0
+                                        ? '$progress  ·  待办 $minutes 分钟'
+                                        : progress,
+                                    style: TextStyle(
+                                      color: accent,
+                                      fontSize: 12,
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ),
+                  ),
+                  if (!multi) ...[
+                    if (group.name.isNotEmpty)
+                      IconButton(
+                        tooltip: '更改${group.label}颜色',
+                        onPressed: () => chooseColor(context, group.name),
+                        icon: Icon(
+                          Icons.palette_outlined,
+                          color: accent,
+                          size: 20,
+                        ),
+                      ),
+                    IconButton(
+                      tooltip: '在${group.label}中新建计划',
+                      onPressed: () => _edit(null, group.name),
+                      icon: Icon(Icons.add, color: accent),
+                    ),
+                  ],
+                ],
+              ),
+            ),
+            if (!folded)
+              for (final t in group.tasks) ...[
+                if (t != group.tasks.first)
+                  const Divider(height: 1, indent: 46, endIndent: 14),
+                _tile(t, multi, accent),
+              ],
           ],
         ),
-      );
-    }
+      ),
+    );
+  }
 
-    return Container(
-      margin: const EdgeInsets.fromLTRB(12, 6, 12, 6),
-      padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 4),
+  Widget _tile(Task t, bool multi, Color accent) {
+    final info = [
+      if (t.startTime != null)
+        [t.startTime, t.endTime].whereType<String>().join('–'),
+      if (t.expectedMinutes != null) '${t.expectedMinutes} 分钟',
+
+      if (t.priority != 2) t.priority == 1 ? '高优先级' : '低优先级',
+      if (t.actualPomos > 0 || t.estimatePomos != null)
+        '${t.actualPomos}${t.estimatePomos == null ? "" : "/${t.estimatePomos}"} 轮',
+    ];
+    return Ink(
+      key: ValueKey('task-${t.id}'),
       decoration: BoxDecoration(
-        color: bg,
-        borderRadius: BorderRadius.circular(14),
-        border: Border.all(color: border),
+        color: _selected.contains(t.id)
+            ? accent.withValues(alpha: .12)
+            : Colors.transparent,
+        border: Border(left: BorderSide(width: 4, color: accent)),
       ),
       child: InkWell(
-        borderRadius: BorderRadius.circular(14),
-        onLongPress: () => setState(() {
-          if (t.id != null) {
-            if (sel) {
-              _selected.remove(t.id);
-            } else {
-              _selected.add(t.id!);
-            }
-          }
-        }),
-        onTap: _selected.isEmpty
-            ? () => _editTask(t)
-            : () => setState(() {
-                  if (t.id != null) {
-                    if (sel) {
-                      _selected.remove(t.id!);
-                    } else {
-                      _selected.add(t.id!);
-                    }
-                  }
-                }),
-        child: ListTile(
-          contentPadding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-          leading: Checkbox(
-            value: t.done,
-            onChanged: (_) async {
-              await TaskDao.toggleDone(t);
-              setState(() => t.done = !t.done);
-              if (t.id != null) {
-                if (t.done) {
-                  await NotificationService.cancelTaskReminder(t.id!);
-                } else {
-                  await NotificationService.scheduleTaskReminder(t);
-                }
-              }
-            },
-          ),
-          title: Row(
+        onTap: () => multi ? _toggle(t) : _edit(t),
+        onLongPress: () => _toggle(t),
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(0, 2, 4, 2),
+          child: Column(
             children: [
-              Expanded(
-                child: Text(
-                  t.title,
-                  overflow: TextOverflow.ellipsis,
-                  style: TextStyle(
-                    fontWeight: FontWeight.w600,
-                    decoration: t.done ? TextDecoration.lineThrough : null,
+              Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Checkbox(
+                    activeColor: accent,
+                    value: multi ? _selected.contains(t.id) : t.done,
+                    onChanged: (b) => multi ? _toggle(t) : _setDone([t], b!),
+                    semanticLabel: multi ? '多选 ${t.title}' : '完成 ${t.title}',
+                  ),
+                  Expanded(
+                    child: Padding(
+                      padding: const EdgeInsets.only(top: 10),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          if (_sort != 'project')
+                            Text(
+                              projectName(t.project).isEmpty
+                                  ? '未分组'
+                                  : projectName(t.project),
+                              style: TextStyle(
+                                fontSize: 13,
+                                fontWeight: FontWeight.bold,
+                                color: accent,
+                              ),
+                            ),
+                          Text(
+                            t.title,
+                            style: TextStyle(
+                              color: t.done ? muted : ink,
+                              fontSize: 16,
+                              fontWeight: FontWeight.w600,
+                              decoration: t.done
+                                  ? TextDecoration.lineThrough
+                                  : null,
+                            ),
+                          ),
+                          if (info.isNotEmpty)
+                            Padding(
+                              padding: const EdgeInsets.only(top: 5),
+                              child: Text(
+                                info.join('  ·  '),
+                                style: const TextStyle(
+                                  fontSize: 13,
+                                  color: muted,
+                                ),
+                              ),
+                            ),
+                          if (t.description?.isNotEmpty == true)
+                            Text(
+                              t.description!,
+                              maxLines: 2,
+                              overflow: TextOverflow.ellipsis,
+                            ),
+                          if (t.labels?.isNotEmpty == true)
+                            Text(
+                              t.labels!
+                                  .split(RegExp('[,，]'))
+                                  .map((e) => ' #${e.trim()}')
+                                  .join(),
+                              style: const TextStyle(color: muted),
+                            ),
+                        ],
+                      ),
+                    ),
+                  ),
+                  if (!multi)
+                    PopupMenuButton<String>(
+                      tooltip: '任务选项',
+                      itemBuilder: (_) => const [
+                        PopupMenuItem(value: 'assign', child: Text('移至项目')),
+                        PopupMenuItem(value: 'delete', child: Text('删除计划')),
+                      ],
+                      onSelected: (v) =>
+                          v == 'assign' ? _assign([t]) : _delete([t]),
+                    ),
+                ],
+              ),
+              if (!multi)
+                Align(
+                  alignment: Alignment.centerRight,
+                  child: Wrap(
+                    children: [
+                      TextButton.icon(
+                        style: TextButton.styleFrom(
+                          foregroundColor: muted,
+                          visualDensity: VisualDensity.compact,
+                        ),
+                        onPressed: () => _note(t),
+                        icon: const Icon(Icons.edit_note),
+                        label: Text(t.note?.isNotEmpty == true ? '查看笔记' : '笔记'),
+                      ),
+                      if (!t.done)
+                        TextButton.icon(
+                          style: TextButton.styleFrom(
+                            foregroundColor: accent,
+                            visualDensity: VisualDensity.compact,
+                          ),
+                          onPressed: () => widget.onFocus(t),
+                          icon: const Icon(Icons.play_circle_fill_rounded),
+                          label: const Text('去专注'),
+                        ),
+                    ],
                   ),
                 ),
-              ),
-              const SizedBox(width: 8),
-              Container(
-                padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
-                decoration: BoxDecoration(
-                  color: priColor == null ? null : priColor.withValues(alpha: .12),
-                  borderRadius: BorderRadius.circular(6),
-                  border: Border.all(color: priColor ?? Colors.grey),
-                ),
-                child: Text('P${t.priority}', style: TextStyle(color: priColor ?? Colors.grey)),
-              ),
-            ],
-          ),
-          subtitle: Padding(
-            padding: const EdgeInsets.only(top: 6),
-            child: Wrap(
-              runSpacing: 6,
-              spacing: 6,
-              crossAxisAlignment: WrapCrossAlignment.center,
-              children: [
-                // ——— 新增：开始/结束/预计 时长 ———
-                infoChip(Icons.play_arrow_rounded, '开始 ${t.startTime ?? "--:--"}'),
-                infoChip(Icons.flag_rounded, '结束 ${t.endTime ?? "--:--"}'),
-                if (expMinutes != null) infoChip(Icons.timer_outlined, '预计 ${expMinutes} 分'),
-
-                // 标签
-                if (labels.isNotEmpty)
-                  ...labels.map((e) => Chip(
-                        label: Text('#$e', style: const TextStyle(color: Colors.white)),
-                        backgroundColor: colorFromString(e),
-                      )),
-                // 番茄数
-                if (t.actualPomos > 0) Chip(label: Text('已完成番茄：${t.actualPomos}')),
-              ],
-            ),
-          ),
-          trailing: Wrap(
-            spacing: 4,
-            children: [
-              IconButton(
-                icon: const Icon(Icons.note_alt_outlined),
-                tooltip: '笔记',
-                onPressed: () => _openNote(t),
-              ),
-              IconButton(
-                icon: const Icon(Icons.play_arrow),
-                tooltip: '现在去完成任务',
-                onPressed: () => _startTaskFocus(t),
-              ),
             ],
           ),
         ),

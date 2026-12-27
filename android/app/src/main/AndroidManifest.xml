@@ -1,63 +1,56 @@
-<manifest xmlns:android="http://schemas.android.com/apk/res/android"
-    package="com.wenxue.antiprocrastinationapp2">
-
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
-    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
 
     <application
-        android:label="Anti Procrastination App 2"
-        android:icon="@mipmap/ic_launcher">
+        android:allowBackup="false"
+        android:label="${appLabel}"
+        android:name="${applicationName}"
+        android:icon="@drawable/lake">
+        <meta-data android:name="flutterEmbedding" android:value="2" />
 
-        <!-- 关键：声明使用 Android embedding v2 -->
-        <meta-data
-            android:name="flutterEmbedding"
-            android:value="2" />
-
-        <!-- 锁屏专注界面（AOD 风格） -->
-        <activity
-            android:name="com.wenxue.antiprocrastinationapp2.LockActivity"
-            android:exported="false"
-            android:showOnLockScreen="true"
-            android:turnScreenOn="true"
-            android:excludeFromRecents="true"
-            android:taskAffinity="">
-            <intent-filter>
-                <action android:name="com.wenxue.antiprocrastinationapp2.LOCK_SCREEN" />
-                <category android:name="android.intent.category.DEFAULT" />
-            </intent-filter>
-        </activity>
-
-        <!-- 前台服务 -->
-        <service
-            android:name="com.wenxue.antiprocrastinationapp2.FocusService"
-            android:exported="false" />
-
-        <!-- 夜间提醒闹钟接收器 -->
-        <receiver
-            android:name="com.wenxue.antiprocrastinationapp2.PlannerReceiver"
-            android:exported="false" />
-
-        <!-- 开机恢复闹钟 -->
-        <receiver
-            android:name="com.wenxue.antiprocrastinationapp2.BootReceiver"
-            android:exported="false">
-            <intent-filter>
-                <action android:name="android.intent.action.BOOT_COMPLETED" />
-            </intent-filter>
-        </receiver>
-
-        <!-- 启动入口（MainActivity 必须写 FQCN） -->
         <activity
             android:name="com.wenxue.antiprocrastinationapp2.MainActivity"
             android:exported="true"
-            android:launchMode="singleTop">
+            android:launchMode="singleTop"
+            android:theme="@style/LaunchTheme"
+            android:configChanges="orientation|keyboardHidden|keyboard|screenSize|smallestScreenSize|locale|layoutDirection|fontScale|screenLayout|density|uiMode"
+            android:hardwareAccelerated="true"
+            android:windowSoftInputMode="adjustResize">
+            <meta-data android:name="io.flutter.embedding.android.NormalTheme"
+                android:resource="@style/NormalTheme" />
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity>
 
+        <activity android:name=".LockActivity" android:exported="false"
+            android:theme="@android:style/Theme.Material.NoActionBar"
+            android:showWhenLocked="true" />
+        <service
+            android:name="com.wenxue.antiprocrastinationapp2.FocusService"
+            android:foregroundServiceType="specialUse"
+            android:exported="false">
+            <property android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="User-started focus countdown, with live remaining time and stop action in the notification" />
+        </service>
+
+        <receiver android:name=".TaskReminder" android:exported="false" />
+        <receiver android:name=".FocusDeadlineReceiver" android:exported="false" />
+
+        <receiver
+            android:name="com.wenxue.antiprocrastinationapp2.PlannerReceiver"
+            android:enabled="true"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="android.intent.action.BOOT_COMPLETED" />
+                <action android:name="android.intent.action.TIME_SET" />
+                <action android:name="android.intent.action.TIMEZONE_CHANGED" />
+                <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
+            </intent-filter>
+        </receiver>
     </application>
 </manifest>

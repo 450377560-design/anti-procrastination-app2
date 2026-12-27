@@ -1,8 +1,9 @@
+import '../utils/color_hash.dart';
+
 import 'dart:io';
 
-import 'package:flutter/cupertino.dart';
-import 'package:flutter/material.dart';
-import 'package:flutter_markdown/flutter_markdown.dart';
+import 'package:material_ui/material_ui.dart';
+import 'package:flutter_markdown_plus/flutter_markdown_plus.dart';
 import 'package:intl/intl.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:share_plus/share_plus.dart';
@@ -50,7 +51,9 @@ class _TaskNotePageState extends State<TaskNotePage>
     final newText = text.replaceRange(start, end, '$left$selected$right');
     _note.value = _note.value.copyWith(
       text: newText,
-      selection: TextSelection.collapsed(offset: start + left.length + selected.length + right.length),
+      selection: TextSelection.collapsed(
+        offset: start + left.length + selected.length + right.length,
+      ),
       composing: TextRange.empty,
     );
   }
@@ -137,51 +140,54 @@ class _TaskNotePageState extends State<TaskNotePage>
     String tpl = '';
     switch (choice) {
       case 'retro':
-        tpl = '''
+        tpl =
+            '''
 # 复盘（$today）
 
 ## ✅ What went well
-- 
+-
 
 ## ⚠️ Issues
-- 
+-
 
 ## 🎯 Next actions
-- [ ] 
+- [ ]
 ''';
         break;
       case 'pssr':
-        tpl = '''
+        tpl =
+            '''
 # 记录（$today）
 
 ## 🧩 问题
-- 
+-
 
 ## 🧠 思路
-- 
+-
 
 ## 🛠 方案
-- 
+-
 
 ## 📈 结果
-- 
+-
 ''';
         break;
       case 'meeting':
-        tpl = '''
+        tpl =
+            '''
 # 会议记录（$today）
 
-**参与者**：  
-**议题**：  
+**参与者**：
+**议题**：
 
 ## 讨论要点
-- 
+-
 
 ## 结论
-- 
+-
 
 ## 待办
-- [ ] 
+- [ ]
 ''';
         break;
       default:
@@ -201,9 +207,16 @@ class _TaskNotePageState extends State<TaskNotePage>
 
   Future<void> _exportMarkdown() async {
     final dir = await getTemporaryDirectory();
-    final file = File('${dir.path}/note_${DateFormat('yyyyMMdd_HHmm').format(DateTime.now())}.md');
+    final file = File(
+      '${dir.path}/note_${DateFormat('yyyyMMdd_HHmm').format(DateTime.now())}.md',
+    );
     await file.writeAsString(_note.text);
-    await Share.shareXFiles([XFile(file.path)], text: '任务《${widget.task.title}》笔记导出');
+    await SharePlus.instance.share(
+      ShareParams(
+        files: [XFile(file.path)],
+        text: '任务《${widget.task.title}》笔记导出',
+      ),
+    );
   }
 
   int get _words {
@@ -216,28 +229,45 @@ class _TaskNotePageState extends State<TaskNotePage>
   @override
   Widget build(BuildContext context) {
     final title = '笔记 · ${widget.task.title}';
-    return WillPopScope(
-      onWillPop: () async {
-        if (!_dirty) return true;
+    return PopScope<String>(
+      canPop: !_dirty,
+      onPopInvokedWithResult: (popped, value) async {
+        if (popped) return;
         final ok = await showDialog<bool>(
           context: context,
           builder: (c) => AlertDialog(
             title: const Text('放弃未保存的更改？'),
             content: const Text('返回将丢失本次编辑内容。'),
             actions: [
-              TextButton(onPressed: () => Navigator.pop(c, false), child: const Text('继续编辑')),
-              FilledButton(onPressed: () => Navigator.pop(c, true), child: const Text('放弃')),
+              TextButton(
+                onPressed: () => Navigator.pop(c, false),
+                child: const Text('继续编辑'),
+              ),
+              FilledButton(
+                onPressed: () => Navigator.pop(c, true),
+                child: const Text('放弃'),
+              ),
             ],
           ),
         );
-        return ok == true;
+        if (ok == true && mounted) Navigator.pop(context);
       },
       child: Scaffold(
         appBar: AppBar(
-          title: Text(title, overflow: TextOverflow.ellipsis),
+          title: Text(
+            title,
+            overflow: TextOverflow.ellipsis,
+            style: TextStyle(
+              color: ProjectTheme.color(context, widget.task.project ?? ''),
+              fontSize: 18,
+            ),
+          ),
           bottom: TabBar(
             controller: _tab,
-            tabs: const [Tab(text: '编辑'), Tab(text: '预览')],
+            tabs: const [
+              Tab(text: '编辑'),
+              Tab(text: '预览'),
+            ],
           ),
           actions: [
             IconButton(
@@ -358,7 +388,7 @@ class _TaskNotePageState extends State<TaskNotePage>
               tooltip: '分隔线 ---',
               iconSize: iconSize,
               onPressed: () => _insertAtLineStart('\n---\n'),
-              icon: const Icon(CupertinoIcons.minus),
+              icon: const Icon(Icons.remove),
             ),
             IconButton(
               tooltip: '时间戳',

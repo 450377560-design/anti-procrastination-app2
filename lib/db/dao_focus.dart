@@ -1,139 +1,91 @@
-import 'dart:async';
-import 'package:sqflite/sqflite.dart';
-import 'package:anti_procrastination_app2/db/app_db.dart';
+import 'app_db.dart';
+import '../focus_bridge.dart';
 
-/// 说明：
-/// - startSession 改为仅命名参数；请把调用处改为命名方式（见下文 B）
-/// - finishSession 兼容 restSeconds
-/// - minutesThisMonth / minutesAll 提供给统计页“等价卡片”
 class FocusDao {
-  // ------------------- 写入类接口 -------------------
-
-  /// 开始一次专注；返回 sessionId
-  static Future<int> startSession({
-    required int plannedMinutes,
-    int? taskId,
-    DateTime? start,
-  }) async {
+  // The Android service owns live sessions, including those finished while
+  // Flutter was closed. Import each completed entry exactly once.
+  static Future<bool> sync(List<FocusRecord> records) async {
+    if (records.isEmpty) return false;
     final db = await AppDb.db;
-    await _ensureTables(db);
-    final now = (start ?? DateTime.now()).millisecondsSinceEpoch;
-    return await db.insert('focus_sessions', {
-      'start_ts': now,
-      'planned_minutes': plannedMinutes,
-      'task_id': taskId,
-      'completed': 0,
-    });
-  }
-
-  /// 结束一次专注；completed=true 表示“完成”，false 表示“中止/打断”
-  static Future<void> finishSession(
-    int sessionId, {
-    required bool completed,
-    int? restSeconds,
-    DateTime? end,
-  }) async {
-    final db = await AppDb.db;
-    await _ensureTables(db);
-
-    final rows = await db.query(
-      'focus_sessions',
-      columns: ['start_ts', 'planned_minutes'],
-      where: 'id=?',
-      whereArgs: [sessionId],
-    );
-    if (rows.isEmpty) return;
-
-    final mStart  = (rows.first['start_ts'] as int?) ?? DateTime.now().millisecondsSinceEpoch;
-    final planned = (rows.first['planned_minutes'] as int?) ?? 0;
-
-    final endMs   = (end ?? DateTime.now()).millisecondsSinceEpoch;
-    final diffMin = ((endMs - mStart) / 60000).round();
-    final actual  = diffMin > 0 ? diffMin : (planned > 0 ? planned : 0);
-
-    try {
-      await db.update(
+    return db.transaction((tx) async {
+      final known = (await tx.query(
         'focus_sessions',
-        {
-          'end_ts': endMs,
-          'actual_minutes': actual,
-          'completed': completed ? 1 : 0,
-        },
-        where: 'id=?',
-        whereArgs: [sessionId],
-      );
-    } catch (_) {
-      await db.update('focus_sessions', {'end_ts': endMs}, where: 'id=?', whereArgs: [sessionId]);
-    }
-
-    if (restSeconds != null && restSeconds > 0) {
-      await addRestSeconds(sessionId, restSeconds);
-    }
-  }
-
-  /// 记录一次打断
-  static Future<void> addInterruption(int sessionId, String reason) async {
-    final db = await AppDb.db;
-    await _ensureTables(db);
-    await db.insert('interruptions', {
-      'session_id': sessionId,
-      'ts': DateTime.now().millisecondsSinceEpoch,
-      'reason': reason,
+        columns: ['token'],
+        where: 'token IN (${List.filled(records.length, '?').join(',')})',
+        whereArgs: records.map((r) => r.token).toList(),
+      )).map((v) => v['token']).toSet();
+      bool changed = false;
+      for (final r in records.reversed) {
+        if (r.token.isEmpty || !known.add(r.token)) continue;
+        changed = true;
+        final at = r.at.millisecondsSinceEpoch;
+        final id = await tx.insert('focus_sessions', {
+          'start_ts': r.start,
+          'end_ts': at,
+          'token': r.token,
+          'actual_seconds': r.seconds,
+          'actual_minutes': r.seconds ~/ 60,
+          'planned_minutes': r.planned,
+          'task_id': r.taskId,
+          'task_title': r.title,
+          'project': r.project,
+          'completed': r.completed ? 1 : 0,
+        });
+        if (r.completed && r.taskId != null) {
+          await tx.rawUpdate(
+            'UPDATE tasks SET actual_pomos=coalesce(actual_pomos,0)+1 WHERE id=?',
+            [r.taskId],
+          );
+        }
+        if (!r.completed)
+          await tx.insert('interruptions', {
+            'session_id': id,
+            'ts': at,
+            'reason': r.reason,
+          });
+        if (r.rest > 0)
+          await tx.insert('focus_rest', {
+            'session_id': id,
+            'ts': at,
+            'seconds': r.rest,
+          });
+      }
+      return changed;
     });
   }
 
-  /// 追加休息时长（秒）
-  static Future<void> addRestSeconds(int sessionId, int seconds) async {
-    if (seconds <= 0) return;
+  static const secondsSql =
+      'COALESCE(actual_seconds,actual_minutes*60,MAX(0,(end_ts-start_ts)/1000),0)';
+
+  static Future<List<FocusRecord>> recent() async {
     final db = await AppDb.db;
-    await _ensureTables(db);
-    await db.insert('focus_rest', {
-      'session_id': sessionId,
-      'ts': DateTime.now().millisecondsSinceEpoch,
-      'seconds': seconds,
-    });
+    final rows = await db.rawQuery(
+      '''
+      SELECT end_ts AS at, $secondsSql AS seconds, completed, project, task_id AS taskId,
+        COALESCE(task_title,(SELECT title FROM tasks WHERE id=f.task_id),'') AS title,
+        COALESCE((SELECT reason FROM interruptions WHERE session_id=f.id LIMIT 1),'') AS reason
+      FROM focus_sessions f WHERE end_ts IS NOT NULL ORDER BY end_ts DESC,id DESC LIMIT 100''',
+    );
+    return rows.map(FocusRecord.new).toList();
   }
 
-  // ------------------- 统计聚合接口 -------------------
-
-  /// 区间内所有会话（每行包含 minutes 字段）
   static Future<List<Map<String, Object?>>> loadSessionsBetween(
-      DateTime from, DateTime to) async {
+    DateTime from,
+    DateTime to,
+  ) async {
     final db = await AppDb.db;
-    await _ensureTables(db);
-    final f = from.millisecondsSinceEpoch;
-    final t = to.millisecondsSinceEpoch;
-
-    final rows = await db.rawQuery('''
-      SELECT
-        id,
-        start_ts,
-        end_ts,
-        planned_minutes,
-        actual_minutes,
-        CASE
-          WHEN actual_minutes IS NOT NULL THEN actual_minutes
-          WHEN end_ts IS NOT NULL AND start_ts IS NOT NULL
-            THEN CAST(ROUND((end_ts - start_ts) / 60000.0) AS INTEGER)
-          WHEN planned_minutes IS NOT NULL THEN planned_minutes
-          ELSE 0
-        END AS minutes,
-        completed,
-        task_id
-      FROM focus_sessions
-      WHERE
-        (start_ts BETWEEN ? AND ?)
-        OR (end_ts IS NOT NULL AND end_ts BETWEEN ? AND ?)
-    ''', [f, t, f, t]);
-
-    return rows;
+    return db.rawQuery(
+      'SELECT *, $secondsSql AS seconds FROM focus_sessions WHERE end_ts BETWEEN ? AND ?',
+      [from.millisecondsSinceEpoch, to.millisecondsSinceEpoch],
+    );
   }
 
-  /// 区间内打断记录
   static Future<List<Map<String, Object?>>> loadInterruptionsBetween(
-      DateTime from, DateTime to) async {
+    DateTime from,
+    DateTime to,
+  ) async {
     final db = await AppDb.db;
-    await _ensureTables(db);
+
     final f = from.millisecondsSinceEpoch;
     final t = to.millisecondsSinceEpoch;
     return await db.query(
@@ -147,7 +99,7 @@ class FocusDao {
   /// 区间内休息秒数
   static Future<int> restSecondsBetween(DateTime from, DateTime to) async {
     final db = await AppDb.db;
-    await _ensureTables(db);
+
     final f = from.millisecondsSinceEpoch;
     final t = to.millisecondsSinceEpoch;
     try {
@@ -164,13 +116,14 @@ class FocusDao {
   /// 连续达成天数（当日有完成会话记 1）
   static Future<int> streakDays() async {
     final db = await AppDb.db;
-    await _ensureTables(db);
 
     int streak = 0;
     DateTime cursor = DateTime.now();
     while (true) {
       final dayStart = DateTime(cursor.year, cursor.month, cursor.day);
-      final dayEnd   = dayStart.add(const Duration(days: 1)).subtract(const Duration(milliseconds: 1));
+      final dayEnd = dayStart
+          .add(const Duration(days: 1))
+          .subtract(const Duration(milliseconds: 1));
       final f = dayStart.millisecondsSinceEpoch;
       final t = dayEnd.millisecondsSinceEpoch;
 
@@ -202,105 +155,33 @@ class FocusDao {
   /// 积分总计：每完成一次会话 +10 分
   static Future<int> pointsTotal() async {
     final db = await AppDb.db;
-    await _ensureTables(db);
+
     try {
-      final r = await db.rawQuery('SELECT COUNT(*) AS c FROM focus_sessions WHERE completed=1');
+      final r = await db.rawQuery(
+        'SELECT COUNT(*) AS c FROM focus_sessions WHERE completed=1',
+      );
       final c = (r.first['c'] as int?) ?? 0;
       return c * 10;
     } catch (_) {
-      final r = await db.rawQuery('SELECT COUNT(*) AS c FROM focus_sessions WHERE end_ts IS NOT NULL');
+      final r = await db.rawQuery(
+        'SELECT COUNT(*) AS c FROM focus_sessions WHERE end_ts IS NOT NULL',
+      );
       final c = (r.first['c'] as int?) ?? 0;
       return c * 10;
     }
   }
 
-  /// 区间内专注分钟总和
-  static Future<int> minutesBetween(DateTime from, DateTime to) async {
-    final rows = await loadSessionsBetween(from, to);
-    var sum = 0;
-    for (final r in rows) {
-      sum += (r['minutes'] as int?) ?? 0;
-    }
-    return sum;
-  }
-
-  /// 本月专注分钟
   static Future<int> minutesThisMonth() async {
-    final now  = DateTime.now();
-    final from = DateTime(now.year, now.month, 1);
-    final to   = DateTime(now.year, now.month + 1, 0, 23, 59, 59, 999);
-    return minutesBetween(from, to);
+    final now = DateTime.now();
+    return minutesAll(DateTime(now.year, now.month));
   }
 
-  /// 累计专注分钟（全表）
-  static Future<int> minutesAll() async {
+  static Future<int> minutesAll([DateTime? start]) async {
     final db = await AppDb.db;
-    await _ensureTables(db);
-    try {
-      final r = await db.rawQuery('''
-        SELECT SUM(
-          CASE
-            WHEN actual_minutes IS NOT NULL THEN actual_minutes
-            WHEN end_ts IS NOT NULL AND start_ts IS NOT NULL
-              THEN CAST(ROUND((end_ts - start_ts)/60000.0) AS INTEGER)
-            WHEN planned_minutes IS NOT NULL THEN planned_minutes
-            ELSE 0
-          END
-        ) AS total
-        FROM focus_sessions
-      ''');
-      return (r.first['total'] as int?) ?? 0;
-    } catch (_) {
-      final rows = await db.query('focus_sessions');
-      var sum = 0;
-      for (final r in rows) {
-        final am = r['actual_minutes'] as int?;
-        final pm = r['planned_minutes'] as int?;
-        final st = r['start_ts'] as int?;
-        final et = r['end_ts'] as int?;
-        int m = 0;
-        if (am != null) {
-          m = am;
-        } else if (st != null && et != null) {
-          m = ((et - st) / 60000).round();
-        } else if (pm != null) {
-          m = pm;
-        }
-        sum += m;
-      }
-      return sum;
-    }
-  }
-
-  // ------------------- 表结构兜底 -------------------
-
-  static Future<void> _ensureTables(Database db) async {
-    await db.execute('''
-      CREATE TABLE IF NOT EXISTS focus_sessions(
-        id INTEGER PRIMARY KEY AUTOINCREMENT,
-        start_ts INTEGER,
-        end_ts INTEGER,
-        planned_minutes INTEGER,
-        actual_minutes INTEGER,
-        completed INTEGER,
-        task_id INTEGER
-      )
-    ''');
-    await db.execute('''
-      CREATE TABLE IF NOT EXISTS interruptions(
-        id INTEGER PRIMARY KEY AUTOINCREMENT,
-        session_id INTEGER,
-        ts INTEGER,
-        reason TEXT
-      )
-    ''');
-    await db.execute('''
-      CREATE TABLE IF NOT EXISTS focus_rest(
-        id INTEGER PRIMARY KEY AUTOINCREMENT,
-        session_id INTEGER,
-        ts INTEGER,
-        seconds INTEGER
-      )
-    ''');
+    final result = await db.rawQuery(
+      'SELECT SUM($secondsSql) AS total FROM focus_sessions WHERE end_ts >= ?',
+      [start?.millisecondsSinceEpoch ?? 0],
+    );
+    return (result.first['total'] as num? ?? 0) ~/ 60;
   }
 }
